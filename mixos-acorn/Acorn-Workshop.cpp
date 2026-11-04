@@ -319,51 +319,79 @@ namespace Acorn {
             output = subunit_info(sub);
         },sizeof(Ptr),string_id);
 
+        add_function("compile_and_run",[this](Context& ctx){
+            Stage* old_stage = active_stage;
+            standard_sub_process(ctx);
+            std::string source = ctx.node().getString(0).to_std();
+            float old_at_x = at_x; float old_at_y = at_y; float old_at_z = at_z;
+            at_x = 0.0f; at_y = 0.0f; last_z++; at_z = last_z;
+            Node root = process(source);
+            root.z(at_z);
+            at_x = old_at_x; at_y = old_at_y; at_z = old_at_z;
+            compile(root);
+            start_logged_stage(x_handlers);
+            standard_travel_pass(root);
+            end_logged_stage();
 
-        // r_handlers[group_id] = [this](Context& ctx){
-        //     if(is_live(ctx.node().value()) && ctx.node().value().type() != 0) return;
-        //     standard_sub_process(ctx);
-        //     resolve_overload(ctx);
-        //     if(!is_live(ctx.node().value())) {
-        //         if(ctx.node().children().length()>0) {
-        //             Value firstval = ctx.node().c0().value();
-        //             ctx.node().value(make_value(ctx.root(),ptr_id,sizeof(Ptr)));
-        //             ctx.node().value().sub_type(firstval.type());
-        //             ctx.node().value().sub_size(firstval.size());
-        //         } else {
-        //             ctx.node().value(make_value(ctx.root(),ptr_id,sizeof(Ptr)));
-        //             ctx.node().value().sub_type(duck_id);
-        //         }
-        //     }
-        // };
-        // x_handlers[group_id] = [this](Context& ctx){
-        //     uint32_t old_type = ctx.node().type();
-        //     standard_sub_process(ctx);
-        //     if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
-            
-        //     uint32_t children_count = ctx.node().children().length();
-        //     if(ctx.node().sub_type()==duck_id) {
-        //         for(uint32_t i=0;i<children_count;i++) {
-        //             Value childval = ctx.node().children()[i].value();
-        //             if(childval.type()!=duck_id) {
-        //                 ctx.node().value().sub_type(childval.type());
-        //                 ctx.node().value().sub_size(childval.size());
-        //                 break;
-        //             }
-        //         }
-        //     }
-        //     if(ctx.node().sub_type()==duck_id) {
-        //         throw_error("Group can not intilize because none of it's values have a discernible type");
-        //         return;
-        //     }   
+            ColColCol& subunit = resolve_to_subunit(root);
+            subunit.gen++;
+            subunits.free.push(indexof_subunit(subunit.storage)); //<- Make a proper method later
+            nuke_subunit(subunit);
+            active_stage = old_stage;
+        });
+        add_function("compile_and_run_local",[this](Context& ctx){
+            Stage* old_stage = active_stage;
+            standard_sub_process(ctx);
+            std::string source = ctx.node().getString(0).to_std();
+            float old_at_x = at_x; float old_at_y = at_y; float old_at_z = at_z;
+            at_x = 0.0f; at_y = 0.0f; last_z++; at_z = last_z;
+            Node root = tokenize(source,ctx.root());
+            root.z(at_z);
+            at_x = old_at_x; at_y = old_at_y; at_z = old_at_z;
+            compile(root);
+            start_logged_stage(x_handlers);
+            standard_travel_pass(root);
+            end_logged_stage();
+            active_stage = old_stage;
+        });
 
-        //     Col& col = resolve_to_col(resolve_ticket(ctx.node(),ctx.node().value().sub_size(),ctx.node().value().sub_type()));
-        //     col.clear();
-        //     col.reserve(children_count*ctx.node().value().sub_size());
-        //     for(uint32_t i=0;i<children_count;i++) {
-        //         col.push(ctx.node().get(i));
-        //     }
-        // };
+        add_function("tokenize_and_assemble",[this](Context& ctx){
+            Stage* old_stage = active_stage;
+            standard_sub_process(ctx);
+            std::string source = ctx.node().getString(0).to_std();
+            float old_at_x = at_x; float old_at_y = at_y; float old_at_z = at_z;
+            at_x = 0.0f; at_y = 0.0f; last_z++; at_z = last_z;
+            Node root = process(source);
+            root.z(at_z);
+            at_x = old_at_x; at_y = old_at_y; at_z = old_at_z;
+            start_logged_stage(a_handlers);
+            standard_direct_pass(root);
+            end_logged_stage();
+            ctx.node().value().set((void*)&root);
+            active_stage = old_stage;
+        },sizeof(Ptr),node_id);
+
+        add_function("inspect_Ptr",[this](Context& ctx){
+            standard_sub_process(ctx);
+            string output = resolve_string_ticket(ctx.node());
+            output.col().clear();
+            Ptr ptr = ctx.node().getPtr(0);
+            output.push(Ptr_as_string(ptr));
+            Col& col = resolve_to_col(ptr);
+            if(ptr.gen!=col.gen) {
+                output.push(" [STALE:");
+                output.push(std::to_string(col.gen-ptr.gen));
+                output.push("]");
+            }
+        },sizeof(Ptr),string_id);
+
+        add_function("ctx_source",[this](Context& ctx){
+            if(!is_live(ctx.source())) {
+                ctx.source(get_ticket(ctx.source(),1,char_id));
+            }
+            Ptr ctxsource = ctx.source();
+            ctx.node().value().set(&ctxsource);
+        },sizeof(Ptr),string_id);
 
         add_function("children_to_string",[this](Context& ctx){
             resolve_string_ticket(ctx.node()) = children_to_string(ctx.node().getContext(0));
@@ -386,71 +414,18 @@ namespace Acorn {
         //            remaining, remaining / (1024.0*1024.0));
         // });
 
-        add_function("pebble_refragment",[this](Context& ctx){
+        add_function("free_subunit",[this](Context& ctx){
             standard_sub_process(ctx);
-            string fragment = ctx.node().getString(0);
-            string nodeid = ctx.node().getString(1);
-            string domid = ctx.node().getString(2);
-            string source_text = ctx.node().getString(3);
+            g_ptr<Workshop_Unit> unit = as<Workshop_Unit>(units[ctx.node().getPtr(0).unit]);
+            ColColCol& subunit = resolve_to_subunit(ctx.node().getPtr(0));
+            subunit.gen++;
+            unit->subunits.free.push(unit->indexof_subunit(subunit.storage)); //<- Make a proper method later
+            nuke_subunit(subunit);
+        });
 
-            g_ptr<Workshop_Unit> compiler = nullptr;
-            {
-                std::lock_guard<std::mutex> lock(units_mutex);
-                for(int i=uid;i<units.length();i++) {
-                    if(units[i]->unit_label == "FirsCompiler") {
-                        compiler = as<Workshop_Unit>(units[i]);
-                        break;
-                    }
-                }
-            }
-            if(!compiler) {
-                compiler = make_unit<Workshop_Unit>();
-                compiler->unit_label = "FirsCompiler";
-            }
-
-            print("Compiler at ",compiler->uid);
-
-            Node root = compiler->process(source_text.to_std());
-            compiler->compile(root);
-
-            print(compiler->node_to_string(root));
-            if(compiler->UERROR_FLAG) {
-                for(auto& s : compiler->UERRORS) {
-                    print(red("UERROR: "),s);
-                }
-                compiler->UERRORS.clear();
-                compiler->UERROR_FLAG = false;
-            }
-
-            std::string html = "";
-            // walk_handlers.default_function = [&](Context& ctx){
-            //     html+="<span class=\""+labels[ctx.node().type()]+"\">"+ctx.node().name().to_std()+"</span>";
-            //     standard_sub_process(ctx);
-            //     if(is_live(ctx.node().scope())) {
-            //         standard_travel_pass(ctx.node().scope(),ctx.sub());
-            //     }
-            // };
-            // standard_travel_walk(root);
-
-            html = fnodenet_to_string(root,Stamper{[this](Node n, list<int>& offsets){
-                std::string to_return = n.name().to_std();
-                if(n.type()!=0) {
-                    std::string nreturn = "<span class='"+labels[n.type()]+"'>"+to_return+"</span>";
-                    while((int)n.y()>=offsets.length()) {offsets<<0;}
-                    n.x(n.x()+offsets[(int)n.y()]);
-                    offsets[(int)n.y()]+=nreturn.length()-to_return.length();
-                    to_return = nreturn;
-                }
-                return to_return;
-            },[this](Node n){
-                list<Node> stamps;
-                map<uint64_t,bool> visited;
-                collect_stamps(n,stamps,visited);
-                return stamps;
-            }});
-            std::string behaviour = fill_capture(fragment.to_std(),nodeid.to_std(),"'"+domid.to_std()+"'","this.innerText");
-            // resolve_string_ticket(ctx.node()) = "<div id=\""+domid.to_std()+"\"><div contenteditable=\"true\" oninput=\""+behaviour+"\">"+html+"</div></div>";
-            resolve_string_ticket(ctx.node()) = html;
+        add_function("strip_ansi",[this](Context& ctx){
+            standard_sub_process(ctx);
+            resolve_string_ticket(ctx.node()) = strip_ansi(ctx.node().getString(0).to_std());
         },sizeof(Ptr),string_id);
     }
 }

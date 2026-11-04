@@ -1,0 +1,9 @@
+int say(string msg) {
+    print(msg);
+    return msg.length;
+}
+
+print("Should say 'hello', should be 5: ",say("hello"));
+print("Should say 'goodbye', should be 7: ",say("goodbye"));
+
+PASSED = "was a clean pass";

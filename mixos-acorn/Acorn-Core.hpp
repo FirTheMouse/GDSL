@@ -515,6 +515,7 @@ namespace Acorn {
 
     inline size_t list_id = global_reg_id("list");
     inline size_t map_id = global_reg_id("map");
+    inline size_t collection_id = global_reg_id("collection");
     inline size_t weakptr_id = global_reg_id("weakptr");
     
     inline uint32_t silenced_id = global_reg_id("SILENCED");
@@ -799,9 +800,22 @@ namespace Acorn {
             ColCol& pool = sub.add();
             pool.label = label;
             sub.addcell(sub.indexof(&pool),label.data(),label.length(),string_id);
+            if(label=="Data") {pool.tag=stackpool_id;}
             return pool;
         }
     }
+
+    //PTR VERBOSITY FLAGS
+    constexpr uint32_t VRB_ALL_FIELDS        = 1u << 0; //If a Ptr should display all its fields instead of just up to its cachelevel
+    constexpr uint32_t VRB_READABLE_CACHE    = 1u << 1; //If a Ptr should display its cache (in human readable form)
+    constexpr uint32_t VRB_RAW_CACHE         = 1u << 2; //If a Ptr should display its cache (in raw form)
+    constexpr uint32_t VRB_GEN               = 1u << 3; //If a Ptr should display its generation like |G
+    constexpr uint32_t VRB_OWNERSHIP         = 1u << 4; //If a Ptr should display its ownership with * 
+    constexpr uint32_t VRB_BOUNDS_CHECK      = 1u << 5; //If a Ptr should check its bounds
+    constexpr uint32_t VRB_USE_NAMES         = 1u << 6; //If a Ptr should use labels instead of indexes
+    constexpr uint32_t VRB_ERROR_CHECK       = 1u << 7; //If a Ptr should refuse to print if an error is active
+
+    constexpr uint32_t VRB_MODE_PTR_DEFAULT = VRB_READABLE_CACHE | VRB_GEN | VRB_OWNERSHIP | VRB_BOUNDS_CHECK;
 
     class Unit : public q_object {
         public:
@@ -957,6 +971,20 @@ namespace Acorn {
             return ticket;
         }
 
+        inline Ptr add_ticket(ColColCol* in, const std::string& label, uint32_t type_id, uint32_t size, uint32_t tag) {
+            if(type_id>=in->length()) {throw_error("Unable to add a ticket: an invalid type id ",type_id," was given"); return deadptr;}
+            Ptr ticket(in,type_id,create_column(in->get(type_id),size,tag,true),0);
+            CHECK_ERROR_VAL(ticket,"Bad ticket created: ",Ptr_as_string(ticket));
+            Col& col = resolve_to_col(ticket);
+            col.label = label;
+            in->get(type_id).addcell(ticket.idx,label.data(),label.length(),string_id);
+            CHECK_ERROR_VAL(ticket,"Failed to resolve col in ticket ",Ptr_as_string(ticket));
+            ticket.gen = col.gen;
+            ticket.make_owning();
+            return ticket;
+        }
+
+
         inline Ptr get_ticket(ColCol* pool, uint32_t size, uint32_t tag) {
             Ptr ticket(pool,create_column(*pool,size,tag,true),0);
             ticket.gen = resolve_to_col(ticket).gen;
@@ -992,16 +1020,18 @@ namespace Acorn {
             return std::make_pair<uint32_t,uint32_t>((uint32_t)(key >> 32), (uint32_t)(key & 0xFFFFFFFF));
         }
 
-        std::string Ptr_as_string(Ptr p) {
+        std::string Ptr_as_string(Ptr p, uint32_t verbosity = VRB_MODE_PTR_DEFAULT) {
+            std::string to_return = "";
+
             if(p.specialization==_DEADSPEC) {
                 return "x|x|x";
             } else if(p.cachelevel==1||p.cachelevel==2) {
                 return Ptr_to_string(p,p.cachelevel);
             }
 
-            if(ERROR_FLAG) {
+            if(ERROR_FLAG&&(verbosity & VRB_ERROR_CHECK)) {
                 return red("ERROR_ACTIVE:"+Ptr_to_string(p,p.cachelevel));
-            } else {
+            } else if(verbosity & VRB_BOUNDS_CHECK) {
                 if(p.cachelevel==0||p.cachelevel>5) {
                     if(p.unit>=units.length()) {
                         return red("UNIT_OUT_OF_BOUNDS:"+Ptr_to_string(p,p.cachelevel));
@@ -1019,6 +1049,9 @@ namespace Acorn {
                 } else if(p.idx>=resolve_to_pool(p).length()) {
                     return red("IDX_OUT_OF_BOUNDS("+std::to_string(resolve_to_pool(p).length())+"):"+Ptr_to_string(p,p.cachelevel));
                 } else { //This keeps popping up on sidx 0 on accident
+                    if(resolve_to_col(p).gen!=p.gen) {
+                        return red("STALE_PTR("+std::to_string(resolve_to_col(p).gen-p.gen)+"):"+Ptr_to_string(p,p.cachelevel));
+                    }
                     // if(resolve_to_col(p).heterogenous) {
                     //     if(p.sidx>=resolve_to_col(p).size) {
                     //         return red("SIDX_OUT_OF_BOUNDS("+std::to_string(resolve_to_col(p).size)+"):"+Ptr_to_string(p));
@@ -1046,8 +1079,19 @@ namespace Acorn {
                 if(ptr_colors.hasKey(key)) {ptr_colors.get(key)(pstring);}
                 return pstring;
             #else
-                return ptr_to_string(p.cache)+"|"+Ptr_to_string(p,p.cachelevel)+(p.gen>0?"|G"+std::to_string(p.gen):"")+(is_owning(p)?"*":"");
-                //return Ptr_to_string(p,p.cachelevel)+(p.gen>0?"|G"+std::to_string(p.gen):"")+(is_owning(p)?"*":"");
+                if(verbosity & VRB_RAW_CACHE) {
+                    to_return+=std::to_string((uint64_t)p.cache)+"|";
+                } else if(verbosity & VRB_READABLE_CACHE) {
+                    to_return+=ptr_to_string(p.cache)+"|";
+                }
+                to_return+=Ptr_to_string(p,(verbosity&VRB_ALL_FIELDS)?5:p.cachelevel);
+                if(p.gen>0&&(verbosity&VRB_GEN)) {
+                    to_return+=(p.gen>0?"|G"+std::to_string(p.gen):"");
+                }
+                if(is_owning(p)&&(verbosity&VRB_OWNERSHIP)) {
+                    to_return+="*";
+                }
+                return to_return;
             #endif
         }
 
@@ -1092,6 +1136,7 @@ namespace Acorn {
         
         void recycle_column(Ptr p) {
             if(is_live(p)) {
+                if(resolve_to_col(p).gen!=p.gen) {throw_error("Attempted to recycle column on a stale Ptr: ",Ptr_as_string(p)," [STALE:",resolve_to_col(p).gen-p.gen,"]"); return;}
                 Acorn::recycle_column(resolve_to_pool(p), p.idx);
             }
             CHECK_ERROR("Error while recycling ",Ptr_to_string(p,p.cachelevel),is_live(p)?"":"[X]");
@@ -1114,6 +1159,15 @@ namespace Acorn {
                 }
                 std::string content = string(ptr).to_std();
                 return Ptr_as_string(ptr)+"> \""+escape_string(content,true)+"\"";
+            } else if(tag==collection_id) {
+                Ptr ptr = *(Ptr*)data;
+                if(ptr.pool>=resolve_to_subunit(ptr).length()||ptr.idx>=resolve_to_subunit(ptr)[ptr.pool].length()) {
+                    return "COLLECTION ERROR "+std::to_string(ptr.pool)+"|"+std::to_string(ptr.idx)+"|"+std::to_string(ptr.sidx);
+                }
+                Col& col = resolve_to_col(ptr);
+                std::string content = "";
+                for(uint32_t i=0;i<col.length();i++) {if(i>0) {content+=", ";} content+=tag_to_str(col.tag,col[i]);}
+                return Ptr_as_string(ptr)+"> ["+content+"]";
             } else if(is_ptr_alias(tag)||tag==function_id) {
                 return Ptr_as_string(*(Ptr*)data);
             } else if(tag==ptr4_id) {
@@ -1439,7 +1493,7 @@ namespace Acorn {
             to_return.put(ptr_id,true); to_return.put(string_id,true); 
             to_return.put(node_id,true); to_return.put(value_id,true); to_return.put(context_id,true);
             to_return.put(col_id,true); to_return.put(colcol_id,true); to_return.put(colcolcol_id,true);
-            to_return.put(header_id,true);
+            to_return.put(header_id,true); to_return.put(collection_id,true);
             return to_return;
         }
         map<uint32_t,bool> ptr_alias_lookup = init_ptr_aliases();

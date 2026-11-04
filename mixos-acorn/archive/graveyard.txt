@@ -3081,3 +3081,204 @@ String profiling:
         print("ITS: ", new_its);
         rig.run(1000,false,new_its);
     }
+
+
+Old YAPA_init
+
+    // void Acorn_Script::YAPA_init(Ptr push_to, Node node, bool is_indirect) {
+    //     for(int i=0;i<node.children().length();i++) {
+    //         Node prop = node.children()[i];  
+    //         Node c = prop; 
+    //         Ptr label = deadptr;
+    //         if(c.type()==init_property_id) {
+    //             if(is_live(prop.left().value())&&prop.left().value().type()==string_id){label = prop.left().getPtr();} else {label = prop.left().name_ptr();}
+    //             c = prop.right();
+    //         } 
+    //         CHECK_ERROR("Error while initilizing YAPA prop ",node_basic_info_with_children_and_position(prop));
+    //         //This logic is not sacred: if you're trying to understand it a week later I wrote this at 11pm
+    //         Ptr dataptr = deadptr;
+    //         Ptr ticket = deadptr;
+    //         Ptr subticket = deadptr;
+    //         void* data = nullptr;
+    //         if(c.type()==group_id) {
+    //             if(!c.children().empty()) {
+    //                 ticket = get_ticket(push_to,c.c0().value().size(),c.c0().value().type());
+    //                 data = (void*)&ticket;
+    //                 if(c.c0().type()!=c.c0().value().type()) { //Check if it's just a type identifer like [char] vs a list of elements
+    //                     for(int e=0;e<c.children().length();e++) {
+    //                         resolve_to_col(ticket).push(c.get(e));
+    //                     }
+    //                 }
+    //                 if(is_indirect) {
+    //                     Ptr overticket = get_ticket(push_to,sizeof(Ptr),ptr_id);
+    //                     resolve_to_col(overticket).push((void*)&ticket);
+    //                     ticket = overticket;
+    //                     data = (void*)&ticket;
+    //                 }
+    //             }
+    //         } else if(is_live(c.value())) {
+    //             if(is_indirect) {
+    //                 dataptr = get_ticket(push_to,c.value().size(),c.value().type());
+    //                 data = (void*)&dataptr;
+    //                 if(c.value().type()==string_id) {
+    //                     ticket = get_ticket(push_to,1,char_id);
+    //                     resolve_to_col(dataptr).push((void*)&ticket);
+    //                 }
+    //             } else {
+    //                 dataptr = push_to;
+    //                 dataptr.sidx = resolve_to_col(push_to).length();
+    //                 if(c.value().type()==string_id) {
+    //                     subticket = get_ticket(push_to,1,char_id);
+    //                     data = (void*)&subticket;
+    //                 } else {
+    //                     data = c.get();
+    //                 }
+    //             }
+    //         }
+    //         CHECK_ERROR("Error while initilizing YAPA prop data ",Ptr_as_string(prop),": ",node_basic_info_with_children_and_position(prop));
+    //         if(data) {
+    //             if(is_live(label)) {
+    //                 resolve_to_col(push_to).qput(data,resolve_to_col(label).storage,resolve_to_col(label).length(),string_id);
+    //             } else {
+    //                 resolve_to_col(push_to).push(data);
+    //             }
+    //         }
+    //         if(is_live(dataptr)) {
+    //             if(c.value().type()==string_id) {;
+    //                 (*(string*)resolve_ptr(dataptr)) = c.getString().to_std();
+    //             } else {
+    //                 assign(dataptr,c.value().data_ptr(),0,c.value().type());
+    //             }
+    //         }
+    //         CHECK_ERROR("Error while assigning inital YAPA prop ",Ptr_as_string(prop),": ",node_basic_info_with_children_and_position(prop));
+    //     }
+    // };
+
+Old assign:
+
+
+        bool resolve_types(Value lv, Value rv, uint32_t ltype) {
+            uint32_t rtype = rv.type();
+
+            if(ltype == duck_id) return true; //Ducks accept anything
+            if(rtype == duck_id) return true; //Ducks also go into anything
+            if(rtype == 0) return false; //If the type is undefined it's probably a bug, check where this manifests in the future and throw_error if always a terminable error
+            if(ltype == rtype) return true; //An exact match, just pass on
+            
+            //Add coercion handlers in the future
+
+            //throw_error("compiler:resolve_types unhandled type mismatch, ltype: ", labels[ltype]," rtype: ", labels[rtype]);
+            return false;
+        }
+
+       
+        void assign(Value lv, Value rv) {
+            if(rv.data_col().empty()) return; //No data to copy
+
+            Ptr lp = lv.data_ptr();
+            Ptr rp = rv.data_ptr();
+
+            if(!is_live(lp)) return; //Normally caused by something being delcared but never used, and thus missed by the m pass
+            DEBUG_ONLY(if(!is_live(rp)) {throw_error("right term of equals is invalid"); return;})
+            
+            //Deal with this later when it becomes more useful
+            // if(is_live(lv)) {
+            //     for(int q=0;q<lv.quals().length();q++) {
+            //         Node qual = lv.quals()[q];
+            //         if(is_true_type.getOrDefault(qual.type(),false)) {
+            //             if(resolve_types(lv, rv, qual.type())) {break;}
+            //             else {return;}
+            //         }
+            //     }
+            // }
+            Col& lcol = resolve_to_col(lp);
+
+            uint32_t subtype = 0; uint32_t subsize = 0; uint32_t alias = ptr_id;
+
+            Col& rcol = resolve_to_col(rp);
+            if(rcol.tag==string_id) {subtype = char_id; subsize = 1; alias = string_id;}
+            else if(rv.sub_type()!=0) {subtype = rv.sub_type(); subsize = rv.sub_size(); alias = rv.type();}
+            // else if(rcol.tag==ptr_id&&!rcol.empty()) {
+            //     //Alias through one of it's pointers to discern what's at that location
+            //     print(node_to_string(ctx.node()));
+            //     print("(Implment later) Checking column through: ",Ptr_as_string(*(Ptr*)rcol[0]));
+            // }   
+
+            if(is_ptr_alias(lcol.tag)&&is_ptr_alias(rcol.tag)) { //Temporary kludge, figure out Ptr assignment later (this is meant for raw ptrs only, not aliases like string)
+                if(resolve_to_col(lp).heterogenous) {
+                    resolve_to_col(lp).qset(lp.sidx,resolve_ptr(rp),rv.size());
+                } else {
+                    resolve_to_col(lp).set(lp.sidx,resolve_ptr(rp));
+                }
+                return;
+            }
+
+            Ptr subp = deadptr;
+            if(lcol.tag==ptr_id||lcol.tag==string_id||(lcol.heterogenous&&(lv.type()==string_id||lv.type()==ptr_id))) { //Properly fix heterogenaity's interaction with assignment later
+                if(!lcol.empty()) {
+                    if(!lcol.heterogenous&&lp.sidx>=lcol.length()) {
+                        throw_error("compiler:assign left value sidx is out of bounds for col length, L: ",value_info(lv)," R: ",value_info(rv)); return;
+                    }
+                    subp = *(Ptr*)lcol.get(lp.sidx); //The Ptr currently stored to the other collection
+                    if(subtype==0||subsize==0&&is_live(subp)) { //Free the subptr if we're realiasing to a scalar
+                        //print("Recycling subp");
+                        recycle_column(subp);
+                    } else {
+                        if(is_live(subp)) {
+                            //print("Resetting subp");
+                            Col& subcol = resolve_to_col(subp);
+                            subcol.clear(); subcol.element_size = subsize; subcol.tag = subtype;
+                        } else {
+                            //print("Regnerating subp");
+                            subp = get_ticket(lp.pool,subsize,subtype,&resolve_to_subunit(lp));
+                            resolve_to_col(lp).set(lp.sidx,(void*)&subp);
+                        }
+                    }
+                } else if(subtype!=0&&subsize!=0) {
+                    //print("Replacing subp");
+                    subp = get_ticket(lp.pool,subsize,subtype,&resolve_to_subunit(lp));
+                    resolve_to_col(lp).push((void*)&subp);
+                }
+            }
+            Col& col = resolve_to_col(lp); //Realias because the push may have invalidated it earlier
+            if(subtype!=0&&subsize!=0) { //If right is a pointer to a collection
+                if(!col.heterogenous&&col.tag!=alias) { //This was accidentally firing on contexts
+                    //print("Realiasing");
+                    col.element_size = sizeof(Ptr); col.tag=alias;
+                    lv.size(sizeof(Ptr)); lv.type(alias);
+                    col.clear();
+                    subp = get_ticket(lp.pool,subsize,subtype,&resolve_to_subunit(lp));
+                    resolve_to_col(lp).push((void*)&subp);
+                } else {
+                    //print("Replacing");
+                }
+                Ptr dataptr  = *(Ptr*)rv.get();
+                Col& datacol = resolve_to_col(dataptr); //Copy over the data to it's new position
+                Col& subcol = resolve_to_col(subp);
+                subcol.clear();
+                for(int i=0;i<datacol.length();i++) {
+                    subcol.push(datacol[i]);
+                }
+            } else { //If we're the direct value in the store pool
+                if(col.element_size!=rv.size()||col.tag!=rv.type()||lv.type()!=rv.type()) {
+                    // print("Clearing and pushing");
+                    if(lv.type()==float_id&&rv.type()==int_id) {
+                        float f = (float)*(int*)rv.get();
+                        col.set(lp.sidx,(void*)&f);
+                    } else {
+                        lv.retype(rv.type(),rv.size());
+                        col.set(lp.sidx,rv.get());
+                    }
+                } else if(col.empty()) {
+                    //print("Pushing");
+                    col.push(rv.get());
+                } else {
+                    //print("Setting");
+                    if(rv.data_ptr().sidx>=rv.data_col().length()) {
+                        print(yellow("core:assign right value data pointer sub index is out of bounds: "),Ptr_as_string(rv.data_ptr()));
+                    } else {
+                        col.set(lp.sidx,rv.get());
+                    }
+                }
+            }
+        }

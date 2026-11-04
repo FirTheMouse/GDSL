@@ -1,0 +1,3 @@
+int i = 5;
+print("Should be 5: ",i);
+PASSED = "FAIL should have been 5";

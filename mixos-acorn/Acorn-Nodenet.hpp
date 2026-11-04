@@ -507,6 +507,33 @@ namespace Acorn {
     }
     inline bool type_pool_intilized = init_type_pool();
 
+
+    //VERBOSITY FLAG SYSTEM [32 bits]
+    constexpr uint32_t VRB_PRESENCE          = 1u << 8; //Indicators for absent or dead fields such as no allocated children ([C:x]) or quals ([Q:x] / Quals: x)
+    constexpr uint32_t VRB_COLLECTION_PTR    = 1u << 9; //The raw data of collection Ptrs like children, quals, node table, etc...
+    constexpr uint32_t VRB_QUAL_NODE_MUTE    = 1u << 10; //Show muted quals on nodes like [Q: *qual type*]
+    constexpr uint32_t VRB_QUAL_NODE_UNMUTE  = 1u << 11; //Show unmuted quals on nodes like [Q: qual type]
+    constexpr uint32_t VRB_QUAL_NODE_LONG    = 1u << 12; //Display the quals on nodes in long form instead (as children are displayed with sigil q)
+    constexpr uint32_t VRB_QUAL_VALUE_MUTE   = 1u << 13; //Show muted quals on values like Quals: *qual type*
+    constexpr uint32_t VRB_QUAL_VALUE_UNMUTE = 1u << 14; //Show unmuted quals on values like Quals: qual type
+    constexpr uint32_t VRB_QUAL_VALUE_LONG   = 1u << 15; //Display the quals on values in long form instead (as subvalues are displayed with sigil q)
+    constexpr uint32_t VRB_SUBVAL_SHORT      = 1u << 16; //The subvalues in short form like Subvalues: value type
+    constexpr uint32_t VRB_SUBVAL_LONG       = 1u << 17; //The subvalues in long form, inline
+    constexpr uint32_t VRB_TYPESCOPE         = 1u << 18; //The typescope in value as {name:ptr} 
+    constexpr uint32_t VRB_VALUE_PTR         = 1u << 19; //To display the Ptr of the value
+    constexpr uint32_t VRB_DATA              = 1u << 20; //To display the dataptr and data of the value
+    constexpr uint32_t VRB_NODE_PTR          = 1u << 21; //To display the Ptr of the node
+    constexpr uint32_t VRB_NODE_NAME         = 1u << 22; //To display the name of the node
+    constexpr uint32_t VRB_NODE_TABLE        = 1u << 23; //To display the node table on the node
+    constexpr uint32_t VRB_VALUE_TABLE       = 1u << 24; //To display the value table on the node
+    constexpr uint32_t VRB_UNOWNED_SCOPE     = 1u << 25; //If scopes this node does not own should be printed in long form
+    constexpr uint32_t VRB_COORDS            = 1u << 26; //The coordinates of the node like (x,y)
+    constexpr uint32_t VRB_IN_SCOPE          = 1u << 27; //The scope this node is in like {name}
+    constexpr uint32_t VRB_SHOW_VALUE        = 1u << 28; //If the node should show values
+    constexpr uint32_t VRB_OWNER             = 1u << 29; //If the node should show its owner
+
+    constexpr uint32_t VRB_MODE_DEFAULT = VRB_MODE_PTR_DEFAULT | VRB_PRESENCE | VRB_QUAL_NODE_MUTE | VRB_QUAL_NODE_UNMUTE | VRB_QUAL_VALUE_MUTE | VRB_QUAL_VALUE_UNMUTE | VRB_TYPESCOPE | VRB_VALUE_PTR | VRB_DATA | VRB_NODE_NAME | VRB_NODE_PTR | VRB_COORDS | VRB_IN_SCOPE | VRB_SHOW_VALUE | VRB_OWNER;
+
     struct Nodenet_Unit : public virtual Unit {
         Nodenet_Unit(uint16_t _uid) : Unit(_uid) {init();}
         Nodenet_Unit() {init();}
@@ -653,7 +680,7 @@ namespace Acorn {
 
         inline void recycle(Ptr p) {
             if(!is_live(p)) return;
-            DEBUG_ONLY(if(resolve_to_col(p).gen != p.gen) {throw_error("unit:recycle_Ptr stale or double-owned Ptr, ptr gen ",p.gen," col gen ",resolve_to_col(p).gen); return;})
+            if(resolve_to_col(p).gen!=p.gen) {throw_error("Attempted to recycle a stale Ptr: ",Ptr_as_string(p)," [STALE:",resolve_to_col(p).gen-p.gen,"]"); return;}
             opperate_on_ptrs(p,[this](Ptr& ptr){
                 if(is_owning(ptr)) {
                     recycle(ptr);
@@ -1195,82 +1222,107 @@ namespace Acorn {
         // }
     
         void recycle_context(Context ctx) {
+            if(resolve_to_col(ctx).gen!=ctx.gen) {throw_error("Attempted to recycle a stale context: ",Ptr_as_string(ctx)," [STALE:",resolve_to_col(ctx).gen-ctx.gen,"]"); return;}
             recycle_column(ctx);
         }
         void deep_recycle_context(Context ctx) {
-            recycle_column(ctx.result_ptr());
-            recycle_column(ctx.source_ptr());
+            if(resolve_to_col(ctx).gen!=ctx.gen) {throw_error("Attempted to deep recycle a stale context: ",Ptr_as_string(ctx)," [STALE:",resolve_to_col(ctx).gen-ctx.gen,"]"); return;}
+            if(is_owning(ctx.result_ptr())) {
+                recycle_column(ctx.result_ptr());
+            }
+            if(is_owning(ctx.source_ptr())) {
+                recycle_column(ctx.source_ptr());
+            }
             recycle_column(ctx);
         }
 
-
-
-        std::string value_info(Value value, int verbosity = 0, std::string indent = "") {
+        std::string value_info(Value value, uint32_t verbosity = VRB_MODE_DEFAULT, std::string indent = "") {
             //DEBUG_ONLY(if(ERROR_FLAG) {log(red("Attempted to print info of "),cyan(Ptr_as_string(value)),red(" while another error was active")); return "";})
             if(!is_live(value)) {
                 return red("DEAD VALUE");
             }
             std::string to_return = "";
-            to_return += cyan("["+Ptr_as_string(value)+"]");
+            if(verbosity & VRB_VALUE_PTR) {
+                to_return += cyan("["+Ptr_as_string(value,verbosity)+"]");
+            }
             if(resolve_to_col(value).empty()) {
                 return to_return+red(" EMPTY VALUE");
             }
             to_return += "("+ green(labels[value.type()]) + (value.size()!=0?green("["+std::to_string(value.size())+"]"):"")
             + (value.sub_type()==0?"":green(":"+labels[value.sub_type()])) + (value.sub_size()!=0?green("["+std::to_string(value.sub_size())+"]"):"");
-            if(is_live(value.data_ptr())) { //For post-mortems we want to see the adress, so it needs to be computed first, before the error
-                std::string ptr_addr = Ptr_as_string(value.data_ptr());
-                Col& datacol = resolve_to_col(value.data_ptr());
-                CHECK_ERROR_VAL(to_return+red(" FAILED TO RESOLVE DATAPTR "+ptr_addr)+")"," failed to resolve value's dataptr");
-                if(datacol.empty()) {
-                    to_return += " "+gray("empty")+" @"+ptr_addr;
-                } else if(!datacol.heterogenous&&datacol.length()<=value.data_ptr().sidx) {
-                    to_return += " "+gray("out of bounds")+" @"+ptr_addr;
-                } else {
-                    std::string tagstr = tag_to_str(value.type(),value.get());
-                    if(value.type()==string_id) { //Just making it strings for now
-                        if(tagstr.length()>50) tagstr = tagstr.substr(0,50); //Disable this to disable truncation of large values
+            if(verbosity & VRB_DATA) {
+                if(is_live(value.data_ptr())) { //For post-mortems we want to see the adress, so it needs to be computed first, before the error
+                    std::string ptr_addr = Ptr_as_string(value.data_ptr(),verbosity);
+                    Col& datacol = resolve_to_col(value.data_ptr());
+                    CHECK_ERROR_VAL(to_return+red(" FAILED TO RESOLVE DATAPTR "+ptr_addr)+")"," failed to resolve value's dataptr");
+                    if(datacol.empty()) {
+                        to_return += " "+gray("empty")+" @"+ptr_addr;
+                    } else if(!datacol.heterogenous&&datacol.length()<=value.data_ptr().sidx) {
+                        to_return += " "+gray("out of bounds")+" @"+ptr_addr;
+                    } else {
+                        std::string tagstr = tag_to_str(value.type(),value.get());
+                        if(value.type()==string_id) { //Just making it strings for now
+                            if(tagstr.length()>50) tagstr = tagstr.substr(0,50); //Disable this to disable truncation of large values
+                        }
+                        to_return += " "+gray(tagstr)+" @"+ptr_addr;
                     }
-                    to_return += " "+gray(tagstr)+" @"+ptr_addr;
+                    CHECK_ERROR_VAL(to_return+red(" VALUE WAS INVALID")+")","Attempted to print info of ",cyan(Ptr_to_string(value))," but the value was invalid");
                 }
-                CHECK_ERROR_VAL(to_return+red(" VALUE WAS INVALID")+")","Attempted to print info of ",cyan(Ptr_to_string(value))," but the value was invalid");
             }
             to_return += (value.reg()!=-1?", reg: "+std::to_string(value.reg()):"")
             + (value.address()!=0?", address: "+std::to_string(value.address()):"")
             + (value.loc()!=-1?", loc: "+std::to_string(value.loc()):"")
-            + (is_live(value.store_ptr())?", store: "+Ptr_as_string(value.store_ptr()):"");
-            if(is_live(value.type_scope())) {
-                if(is_live(value.type_scope().name_ptr())) {
-                    to_return+="{"+value.type_scope().name().to_std()+":"+blue(Ptr_as_string(value.type_scope()))+"}";
-                } else {
-                    to_return+="{"+red("DEAD NAME")+":"+blue(Ptr_as_string(value.type_scope()))+"}";
+            + (is_live(value.store_ptr())?", store: "+Ptr_as_string(value.store_ptr(),verbosity):"");
+            if(verbosity & VRB_TYPESCOPE) {
+                if(is_live(value.type_scope())) {
+                    if(is_live(value.type_scope().name_ptr())) {
+                        to_return+="{"+value.type_scope().name().to_std()+":"+blue(Ptr_as_string(value.type_scope(),verbosity))+"}";
+                    } else {
+                        to_return+="{"+red("DEAD NAME")+":"+blue(Ptr_as_string(value.type_scope(),verbosity))+"}";
+                    }
                 }
             }
-
+            if(verbosity & VRB_COLLECTION_PTR) {to_return+="(SUBVALUES:"+Ptr_as_string(value.sub_values_ptr(),verbosity)+")";}
             if(is_live(value.sub_values_ptr())) {
-                if(verbosity>5) {
+                if(verbosity & VRB_SUBVAL_LONG) {
                     if(!value.sub_values().empty()) {
                         to_return += "\n" + indent + "   Sub values:";
                         for(int i=0;i<value.sub_values().length();i++) {
                             to_return += "\n"+indent+"     "+std::to_string(i)+": "+value_info(value.sub_values()[i],verbosity,indent);
                         }
                     }
-                } else {
+                } else if(verbosity & VRB_SUBVAL_SHORT) {
                     to_return+=(!value.sub_values().empty()?", subvals: "+std::to_string(value.sub_values().length()):"");
                 }
-            } else {
+            } else if(verbosity & VRB_PRESENCE) {
                 to_return += ", subvals: x";
             }
-            // to_return+="(QUALS:"+Ptr_as_string(value.quals_ptr())+")";
+            if(verbosity & VRB_COLLECTION_PTR) {to_return+="(QUALS:"+Ptr_as_string(value.quals_ptr(),verbosity)+")";}
             if(is_live(value.quals_ptr())) {
-                if(verbosity>0) {
-                    if(!value.quals().empty()) {
-                        to_return += ", Quals: ";
-                        for(int i=0;i<value.quals().length();i++) {
-                            to_return += labels[value.quals()[i].type()]+(i!=value.quals().length()-1?", ":"");
+                std::string qual_list = "";
+                for(uint32_t i=0;i<value.quals().length();i++) {
+                    if(value.quals()[i].mute()) {
+                        if(!(verbosity & VRB_QUAL_VALUE_MUTE)) {continue;}
+                    } else if(!(verbosity & VRB_QUAL_VALUE_UNMUTE))  {
+                        continue;
+                    }
+                    if(verbosity & VRB_QUAL_VALUE_LONG) {
+                        if(qual_list.length()>0) qual_list += " | ";
+                        qual_list += node_info(value.quals()[i], verbosity);
+                    }
+                    else {
+                        if(qual_list.length()>0) qual_list += ", ";
+                        if(value.quals()[i].mute()) {
+                            qual_list += italic_str(labels[value.quals()[i].type()]);
+                        } else {
+                            qual_list += labels[value.quals()[i].type()];
                         }
                     }
                 }
-            } else {
+                if(qual_list.length()>0) {
+                    to_return += ", Quals: "+qual_list;
+                }
+            } else if(verbosity & VRB_PRESENCE) {
                 to_return += ", Quals: x";
             }
             to_return += ")";
@@ -1295,6 +1347,27 @@ namespace Acorn {
             return to_return;
         }
 
+        std::string parenthise_node(Node node) {
+            if(!is_live(node)) return "DEAD";
+            std::string to_return = ""; 
+            if(node.children().empty()) {
+                if(node.name().length()==0) {
+                    to_return+=labels[node.type()];
+                } else {
+                    to_return+=node.name().to_std();
+                }
+            } else {
+                to_return+=labels[node.type()];
+                for(uint32_t c=0;c<node.children().length();c++) {
+                    if(c==0) {to_return+="(";}
+                    to_return+=parenthise_node(node.children()[c]);
+                    if(c==node.children().length()-1) {to_return+=")";}
+                    else {to_return+=", ";}
+                }
+            }
+            return to_return;
+        }
+
         std::string node_basic_info_with_position(Node node) {
             std::string to_return = node_basic_info(node);
             to_return+=(node.x()!=-1.0f?"("+std::to_string((int)node.x())+","+std::to_string((int)node.y())+")":"");
@@ -1309,97 +1382,133 @@ namespace Acorn {
 
 
         
-        //Verbosity levels
-        //0 = smallest print
-        //1 = print quals on values
-        //2 = longform quals on node
-        //3 = table display on node to string, but no longform quals on node and no muted form either
-        //4 = as 3 but with longform quals on nodes
-        std::string node_info(Node node, int verbosity = 1, std::string indent = "") {
+        std::string node_info(Node node, uint32_t verbosity = VRB_MODE_DEFAULT, std::string indent = "") {
             //DEBUG_ONLY(if(ERROR_FLAG) {log(red("Attempted to print info of "),cyan(Ptr_as_string(node)),red(" while another error was active")); return "";})
             if(!is_live(node)) {
                 return red("DEAD NODE");
             }
             std::string to_return = "";
-            to_return += blue(Ptr_as_string(node)+" ");
+            if(verbosity & VRB_NODE_PTR) {
+                to_return += blue(Ptr_as_string(node,verbosity)+" ");
+            }
             if(resolve_to_col(node).empty()) {
                 return to_return+red(" EMPTY NODE");
             }
             to_return += labels[node.type()]
             + (node.sub_type()==0?"":":"+labels[node.sub_type()]);
+
             if(is_live(node.name_ptr())) {
-                to_return+=(node.name().length()==0?"":" "+green(escape_string(node.name().to_std(),true))+" ");
-            } else {
+                if(verbosity & VRB_NODE_NAME) {
+                    if(node.name().length()>0) {
+                        if(verbosity & VRB_COLLECTION_PTR) {
+                            to_return+=" "+green(Ptr_as_string(node.name_ptr(),verbosity)+">");
+                        }
+                        to_return+=" "+green(escape_string(node.name().to_std(),true))+" ";
+                    }
+                }
+            } else if(verbosity & VRB_PRESENCE) {
                 to_return+=red(" NO NAME ");
             }
-            to_return += (is_live(node.value())?value_info(node.value(),verbosity,indent):"")
-            + (node.x()!=-1.0f?"("+std::to_string((int)node.x())+","+std::to_string((int)node.y())+")":"");
-            if(is_live(node.children_ptr())) {
-                to_return+=(!node.children().empty()?"[C:"+std::to_string(node.children().length())+"]":"");
-            } else {
-                to_return+="[C:x]";
+            if(verbosity & VRB_SHOW_VALUE) {
+                to_return += (is_live(node.value())?value_info(node.value(),verbosity,indent):"");
             }
-            if(is_live(node.scopes_ptr())) {
-                to_return+=(!node.scopes().empty()?"[S:"+std::to_string(node.scopes().length())+"]":"");
-            } else {
-                to_return+="[S:x]";
+            if(verbosity & VRB_COORDS) {
+                to_return += (node.x()!=-1.0f?"("+std::to_string((int)node.x())+","+std::to_string((int)node.y())+")":"");
             }
-            to_return+=(is_live(node.owner())?"[O:"+blue(Ptr_as_string(node.owner()))+"]":"");
 
-            if(is_live(node.in_scope())) {
-                if(is_live(node.in_scope().name_ptr())) {
-                    to_return+="{"+node.in_scope().name().to_std()+"}";
+            if(verbosity & VRB_COLLECTION_PTR) {
+                to_return+="[C:"+Ptr_as_string(node.children_ptr(),verbosity)+"]";
+            } else if(verbosity & VRB_PRESENCE) {
+                if(is_live(node.children_ptr())) {
+                    to_return+=(!node.children().empty()?"[C:"+std::to_string(node.children().length())+"]":"");
                 } else {
-                    to_return+="{"+red("DEAD IN SCOPE NAME")+"}";
+                    to_return+="[C:x]";
                 }
             }
-            // to_return+="(QUALS:"+Ptr_as_string(node.quals_ptr())+")";
+            if(verbosity & VRB_COLLECTION_PTR) {
+                to_return+="[S:"+Ptr_as_string(node.scopes_ptr(),verbosity)+"]";
+            } else if(verbosity & VRB_PRESENCE) {
+                if(is_live(node.scopes_ptr())) {
+                    to_return+=(!node.scopes().empty()?"[S:"+std::to_string(node.scopes().length())+"]":"");
+                } else {
+                    to_return+="[S:x]";
+                }
+            }
+
+            if(verbosity & VRB_OWNER) {
+                to_return+=(is_live(node.owner())?"[O:"+blue(Ptr_as_string(node.owner(),verbosity))+"]":"");
+            }
+
+            if(verbosity & VRB_IN_SCOPE) {
+                if(is_live(node.in_scope())) {
+                    if(is_live(node.in_scope().name_ptr())) {
+                        to_return+="{"+node.in_scope().name().to_std()+"}";
+                    } else {
+                        to_return+="{"+red("DEAD IN SCOPE NAME")+"}";
+                    }
+                }
+            }
+            if(verbosity & VRB_COLLECTION_PTR) {
+                to_return+="(QUALS:"+Ptr_as_string(node.quals_ptr(),verbosity)+")";
+            }
+
+                
             if(is_live(node.quals_ptr())) {
                 if(!node.quals().empty()) {
                     std::string qual_list = "";
-                    for(int i=0;i<node.quals().length();i++) {
-                        if(verbosity==2||verbosity==4) {
+                    for(uint32_t i=0;i<node.quals().length();i++) {
+                        if(node.quals()[i].mute()) {
+                            if(!(verbosity & VRB_QUAL_NODE_MUTE)) {continue;}
+                        } else if(!(verbosity & VRB_QUAL_NODE_UNMUTE))  {
+                            continue;
+                        }
+                        if(verbosity & VRB_QUAL_NODE_LONG) {
                             to_return += "\n " + node_to_string(node.quals()[i], (indent.length()/2) + 1, i, verbosity,"q");
                         }
                         else {
+                            if(qual_list.length()>0) qual_list += ", ";
                             if(node.quals()[i].mute()) {
-                                if(verbosity==3||verbosity==0) {continue;}
-                                qual_list += italic_str(Ptr_as_string(node.quals()[i])+">"+labels[node.quals()[i].type()]);
+                                qual_list += italic_str(labels[node.quals()[i].type()]);
                             } else {
-                                qual_list += Ptr_as_string(node.quals()[i])+">"+labels[node.quals()[i].type()];
+                                qual_list += labels[node.quals()[i].type()];
                             }
-                            qual_list+=(i!=node.quals().length()-1?", ":"");
                         }
                     }
                     if(qual_list.length()>0) {
                         to_return += "[Q: "+qual_list+"]";
                     }
                 }
-            } else {
+            } else if(verbosity & VRB_PRESENCE) {
                 to_return+="[Q:x]";
             }
             return to_return;
         }
 
-        std::string node_to_string(Node node, int depth = 0, int index = 0, int verbosity = 1, std::string sigil = "") {
+        std::string node_to_string(Node node, int depth = 0, int index = 0, uint32_t verbosity = VRB_MODE_DEFAULT, std::string sigil = "") {
             //DEBUG_ONLY(if(ERROR_FLAG) {log(red("Attempted to print info of "),cyan(Ptr_as_string(node)),red(" while another error was active")); return "";})
             std::string indent(depth * 2, ' ');
             std::string to_return = "";
             
             to_return += indent + sigil + std::to_string(index) + ": " + node_info(node,verbosity,indent);
-        
-            if(verbosity==3||verbosity==4) {
+
+            if(verbosity & VRB_COLLECTION_PTR) {
+                to_return+="[VT:"+Ptr_as_string(node.value_table_ptr(),verbosity)+"][NT:"+Ptr_as_string(node.node_table_ptr(),verbosity)+"]";
+            }
+            
+            if(verbosity & VRB_VALUE_TABLE) {
                 if(is_live(node.value_table_ptr())&&node.value_table_col().length()>0) {
                     to_return += "\n" + indent + "   Value table:";
                     list<CCol*> value_cells = node.value_table().col().allCells();
-                    for(int i=0;i<value_cells.length();i++) {
+                    for(uint32_t i=0;i<value_cells.length();i++) {
                         to_return += "\n" + indent + "     Key: "+((QString&)(*(value_cells[i]))).to_std()+" | "+value_info(node.value_table()[value_cells[i]->index],verbosity,indent+"     ");
                     }
                 }
+            }
+            if(verbosity & VRB_NODE_TABLE) {
                 if(is_live(node.node_table_ptr())&&node.node_table_col().length()>0) {
                     to_return += "\n" + indent + "   Node table:";
                     list<CCol*> node_cells = node.node_table().col().allCells();
-                    for(int i=0;i<node_cells.length();i++) {
+                    for(uint32_t i=0;i<node_cells.length();i++) {
                         to_return += "\n" + indent + "     Key: "+((QString&)(*(node_cells[i]))).to_std()+" | "+node_info(node.node_table()[node_cells[i]->index],verbosity,indent+"     ");
                     }
                 }
@@ -1411,7 +1520,7 @@ namespace Acorn {
 
             if(is_live(node.children_ptr())) {
                 if(!node.children().empty()) {
-                    for(int i=0;i<node.children().length();i++) {
+                    for(uint32_t i=0;i<node.children().length();i++) {
                         if(is_live(node.children()[i])) {
                             if(node.children()[i].idx==node.idx) {
                                 to_return+="\n "+indent+red("  self refrence");
@@ -1430,10 +1539,9 @@ namespace Acorn {
             if(is_live(node.scopes_ptr())) {
                 if(!node.scopes().empty()) {
                     //to_return +=  "\n" + indent + "   Scopes: " + std::to_string(node.scopes().length());
-                    int i = 0;
-                    for(int s=0;s<node.scopes().length();s++) {
+                    for(uint32_t s=0;s<node.scopes().length();s++) {
                         Node scope = node.scopes()[s];
-                        if(scope.owner().idx==node.idx) {
+                        if((verbosity & VRB_UNOWNED_SCOPE) || scope.owner().idx==node.idx) {
                             to_return += "\n " + node_to_string(scope, depth + 1, s, verbosity,"s");
                         }
                         else {
@@ -1477,7 +1585,7 @@ namespace Acorn {
             return to_return;
         }
     
-        std::string context_info(Context ctx, int verbosity = 0, std::string indent = "", bool folded = false) {
+        std::string context_info(Context ctx, int verbosity = VRB_MODE_DEFAULT, std::string indent = "", bool folded = false) {
             DEBUG_ONLY(if(ERROR_FLAG) {log(red("Attempted to print info of "),cyan(Ptr_as_string(ctx)),red(" while another error was active")); return "";})
         
             std::string nl = folded?"":"\n"+indent+"  ";
@@ -1498,7 +1606,7 @@ namespace Acorn {
             return to_return;
         }
 
-        std::string context_to_string(Context ctx, int depth = 0, int index = 0, int verbosity = 1, std::string sigil = "") {
+        std::string context_to_string(Context ctx, int depth = 0, int index = 0, int verbosity = VRB_MODE_DEFAULT, std::string sigil = "") {
             DEBUG_ONLY(if(ERROR_FLAG) {log(red("Attempted to print info of "),cyan(Ptr_as_string(ctx)),red(" while another error was active")); return "";})
             std::string indent(depth * 2, ' ');
             std::string head_handle(depth*2,'=');
@@ -1528,7 +1636,7 @@ namespace Acorn {
             }
             return to_return;
         }
-        std::string context_trace_to_string(Context ctx, int verbosity = 0) {
+        std::string context_trace_to_string(Context ctx, int verbosity = VRB_MODE_DEFAULT) {
             DEBUG_ONLY(if(ERROR_FLAG) {log(red("Attempted to print info of "),cyan(Ptr_as_string(ctx)),red(" while another error was active")); return "";})
             std::string to_return = "";
             list<Context> trace = get_context_trace(ctx);
@@ -1573,10 +1681,12 @@ namespace Acorn {
                 Context ctx = make_root_context(v); ctx.value(v);
                 if(value_printers.hasKey(v.type())) {
                     value_printers[v.type()](ctx);
+                    DEBUG_ONLY(if(ERROR_FLAG) {ERROR_FLAG=false; return "STRING ERROR";});
                 } else {
                     return "(add value printer for "+labels[v.type()]+")";
                 }
                 std::string str = ctx.source().to_std();
+                CHECK_ERROR_VAL("ERROR","Error during value as string source retrival");
                 deep_recycle_context(ctx);
                 return str;
             }
@@ -1715,8 +1825,8 @@ namespace Acorn {
             UERRORS << ERROR_MSG;
             ERROR_MSG = "";
 
-            print(red("!--ABORTING--!"));
-            print(*(int*)nullptr);
+            // print(red("!--ABORTING--!"));
+            // print(*(int*)nullptr);
         }
         void end_pass(Context& ctx) {
             endline();
@@ -2092,7 +2202,9 @@ namespace Acorn {
             DEBUG_ONLY(for(auto& w : watchers) {if(w.suffix) w.suffix(ctx);})
             endline();
             unit_ctx = unit_ctx.parent();
-            recycle_column(ctx.source());
+            if(is_owning(ctx.source())) {
+                recycle_column(ctx.source());
+            }
             recycle_context(ctx);
         }
 
@@ -2116,7 +2228,9 @@ namespace Acorn {
             DEBUG_ONLY(for(auto& w : watchers) {if(w.suffix) w.suffix(ctx);})
             endline();
             unit_ctx = unit_ctx.parent();
-            recycle_column(ctx.source());
+            if(is_owning(ctx.source())) {
+                recycle_column(ctx.source());
+            }
             recycle_context(ctx);
         }
 
@@ -2137,8 +2251,8 @@ namespace Acorn {
                 ctx.source_ptr() = weaksrc.make_weak();
             }
             ctx.pass(travel_pass_id);
-            ctx.root(root);
-            ctx.sub(sub);
+            ctx.root(root.make_weak());
+            ctx.sub(sub.make_weak());
             unit_ctx = ctx;
             DEBUG_ONLY(for(auto& w : watchers) {if(w.passstart) w.passstart(ctx);})
                 run_pass(ctx);
@@ -2174,7 +2288,9 @@ namespace Acorn {
             DEBUG_ONLY(for(auto& w : watchers) {if(w.suffix) w.suffix(ctx);})
             endline();
             unit_ctx = unit_ctx.parent();
-            recycle_column(ctx.source());
+            if(is_owning(ctx.source())) {
+                recycle_column(ctx.source());
+            }
             recycle_context(ctx);
         }
 
@@ -2199,7 +2315,9 @@ namespace Acorn {
             DEBUG_ONLY(for(auto& w : watchers) {if(w.suffix) w.suffix(ctx);})
             endline();
             unit_ctx = unit_ctx.parent();
-            recycle_column(ctx.source());
+            if(is_owning(ctx.source())) {
+                recycle_column(ctx.source());
+            }
             recycle_context(ctx);
         }   
 

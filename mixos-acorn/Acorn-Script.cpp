@@ -20,7 +20,27 @@ namespace Acorn {
 
 
     void Acorn_Script::YAPA_init(Ptr push_to, Node node, bool is_indirect) {
-        for(int i=0;i<node.children().length();i++) {
+        uint32_t children_count = node.children().length();
+        if(children_count==0) {return;}
+
+        Col& to = resolve_to_col(push_to);
+        if(to.element_size==0) {
+            throw_error("YAPA:init Unable to initlize into a column with element size of 0");
+            return;
+        }
+        if(is_ptr_alias(to.tag)) {
+            while(to.length()>children_count) {
+                Ptr popped;
+                to.pop(&popped);
+                if(is_owning(popped)) {
+                    recycle(popped);
+                }
+            }   
+        } else {
+            to.erase();
+        }
+        to.QCol::push_default((children_count*to.element_size)-to.size);
+        for(uint32_t i=0;i<node.children().length();i++) {
             Node prop = node.children()[i];  
             Node c = prop; 
             Ptr label = deadptr;
@@ -29,67 +49,56 @@ namespace Acorn {
                 c = prop.right();
             } 
             CHECK_ERROR("Error while initilizing YAPA prop ",node_basic_info_with_children_and_position(prop));
-            //This logic is not sacred: if you're trying to understand it a week later I wrote this at 11pm
-            Ptr dataptr = deadptr;
-            Ptr ticket = deadptr;
-            Ptr subticket = deadptr;
-            void* data = nullptr;
-            if(c.type()==group_id) {
-                if(!c.children().empty()) {
-                    ticket = get_ticket(push_to,c.c0().value().size(),c.c0().value().type());
-                    data = (void*)&ticket;
-                    if(c.c0().type()!=c.c0().value().type()) { //Check if it's just a type identifer like [char] vs a list of elements
-                        for(int e=0;e<c.children().length();e++) {
-                            resolve_to_col(ticket).push(c.get(e));
+            Ptr dataptr;
+            if(is_indirect) {
+                if(is_live(label)) {
+                    Col& labelcol = resolve_to_col(label);
+                    if(!resolve_to_col(push_to).hasKey(labelcol.storage,labelcol.length())) {
+                        resolve_to_col(push_to).addcell(i,resolve_to_col(label).storage,resolve_to_col(label).length(),string_id);
+                        dataptr = *(Ptr*)resolve_to_col(push_to).get(i);
+                        if(!is_owning(dataptr)) {
+                            dataptr = get_ticket(push_to,1,duck_id);
+                            resolve_to_col(push_to).set(i,(void*)&dataptr);
+                        }
+                    } else {
+                        Ptr& oldptr = *(Ptr*)resolve_to_col(push_to).get(labelcol.storage,labelcol.length());
+                        if(!is_owning(oldptr)) {
+                            dataptr = get_ticket(push_to,1,duck_id);
+                            oldptr = dataptr;
+                        } else {
+                            dataptr = oldptr;
                         }
                     }
-                    if(is_indirect) {
-                        Ptr overticket = get_ticket(push_to,sizeof(Ptr),ptr_id);
-                        resolve_to_col(overticket).push((void*)&ticket);
-                        ticket = overticket;
-                        data = (void*)&ticket;
-                    }
-                }
-            } else if(is_live(c.value())) {
-                if(is_indirect) {
-                    dataptr = get_ticket(push_to,c.value().size(),c.value().type());
-                    data = (void*)&dataptr;
-                    if(c.value().type()==string_id) {
-                        ticket = get_ticket(push_to,1,char_id);
-                        resolve_to_col(dataptr).push((void*)&ticket);
-                    }
                 } else {
-                    dataptr = push_to;
-                    dataptr.sidx = resolve_to_col(push_to).length();
-                    if(c.value().type()==string_id) {
-                        subticket = get_ticket(push_to,1,char_id);
-                        data = (void*)&subticket;
-                    } else {
-                        data = c.get();
+                    dataptr = *(Ptr*)resolve_to_col(push_to).get(i);
+                    if(!is_owning(dataptr)) {
+                        dataptr = get_ticket(push_to,1,duck_id);
+                        resolve_to_col(push_to).set(i,(void*)&dataptr);
                     }
                 }
-            }
-            CHECK_ERROR("Error while initilizing YAPA prop data ",Ptr_as_string(prop),": ",node_basic_info_with_children_and_position(prop));
-            if(data) {
+            } else {
+                dataptr = push_to;
+                dataptr.sidx = i;
                 if(is_live(label)) {
-                    resolve_to_col(push_to).qput(data,resolve_to_col(label).storage,resolve_to_col(label).length(),string_id);
-                } else {
-                    resolve_to_col(push_to).push(data);
+                    Col& labelcol = resolve_to_col(label);
+                    if(!resolve_to_col(push_to).hasKey(labelcol.storage,labelcol.length())) {
+                        resolve_to_col(push_to).addcell(dataptr.sidx,resolve_to_col(label).storage,resolve_to_col(label).length(),string_id);
+                    } else {
+                        dataptr.sidx = resolve_to_col(push_to).getidx(labelcol.storage,labelcol.length());
+                    }
                 }
             }
-            if(is_live(dataptr)) {
-                if(c.value().type()==string_id) {;
-                    (*(string*)resolve_ptr(dataptr)) = c.getString().to_std();
-                } else {
-                    Value puppet = make_value(c,c.value().type(),c.value().size());
-                    puppet.data_ptr(dataptr);
-                    assign(puppet,c.value());
-                    recycle_value(puppet,false);
-                }
-            }
+            // print("ASSIGNING: ",Ptr_as_string(dataptr));
+            // if(is_indirect) {
+            //     print_column(resolve_to_col(dataptr));
+            // }
+            // print_column(resolve_to_col(push_to));
+            // print("----");
+            assign(dataptr,c.value().data_ptr(),0,c.value().type());
             CHECK_ERROR("Error while assigning inital YAPA prop ",Ptr_as_string(prop),": ",node_basic_info_with_children_and_position(prop));
         }
     };
+
 
 
     void Acorn_Script::YAPA_add(uint32_t YAPA_level, uint32_t id, bool is_indirect, Context& ctx, Ptr ptr, Ptr& p, uint32_t tag, string label, Value typeval) {
@@ -144,7 +153,7 @@ namespace Acorn {
         }
     };
 
-    void Acorn_Script::YAPA_get(uint32_t YAPA_level, uint32_t id, bool is_indirect, Context& ctx, bool key_on_right, bool error_on_key_not_found) {
+    void Acorn_Script::YAPA_get(uint32_t YAPA_level, uint32_t id, bool is_indirect, Context& ctx, bool key_on_right, bool error_on_key_not_found, bool use_indexes) {
         uint32_t old_type = ctx.node().type();
         standard_sub_process(ctx);
         if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
@@ -159,7 +168,7 @@ namespace Acorn {
         uint32_t lookup_type = 0;
         if(is_live(key.value())&&key.value().type()!=0) {
             lookup_type = key.value().type();
-            if(is_ptr_alias(lookup_type)) {
+            if(is_mutable_ptr_alias(lookup_type)) {
                 Col& ccol = resolve_to_col(key.getPtr());
                 data = ccol.storage;
                 size = ccol.size;
@@ -172,7 +181,7 @@ namespace Acorn {
             size = key.name().length();
             lookup_type = identifier_id;
         }
-        if(lookup_type==int_id) {
+        if(use_indexes&&lookup_type==int_id) {
             int index = key.getInt();
             if(index<col.length()) {
                 ptr[YAPA_level] = index;
@@ -211,32 +220,34 @@ namespace Acorn {
                 }
             } else {
                 ctx.node().value().data_ptr(inner);
+                sync_value(ctx);
                 //Temporary measure as of 0.7.6 until it can be decided wether assign should retype values or if it should always leave it to sync_value to fire
                 //The reason for this is sync_value won't resolve overloads unless the datacol and value type don't match, and assign (from equals) makes them match.
-                if(ctx.root().type()==equals_id||ctx.root().sub_type()==equals_id) {
-                    if(ctx.node().value().type()==string_id&&ctx.node().value().data_col().tag==duck_id) { //<- very much a quick kludge, remove this as soon as possible. The issue causing this is quite niche, it is when a ndoe that previously resolved it's dynamic field is called with an object that hasn't and fails to initlize because of how fucked assingment is right now.  
-                        Ptr newticket = get_ticket(ctx.node().value().data_ptr(),1,char_id);
-                        ctx.node().value().retype(string_id,sizeof(Ptr));
-                        ctx.node().value().data_col().set(0,(void*)&newticket);
-                    }
-                    if(resolve_overload(ctx.root())) {
-                        mark_and_skip(ctx);
-                    }
-                } else {
-                    sync_value(ctx);
-                }
+                // if(ctx.root().type()==equals_id||ctx.root().sub_type()==equals_id) {
+                //     if(ctx.node().value().type()==string_id&&ctx.node().value().data_col().tag==duck_id) { //<- very much a quick kludge, remove this as soon as possible. The issue causing this is quite niche, it is when a ndoe that previously resolved it's dynamic field is called with an object that hasn't and fails to initlize because of how fucked assingment is right now.  
+                //         Ptr newticket = get_ticket(ctx.node().value().data_ptr(),1,char_id);
+                //         ctx.node().value().retype(string_id,sizeof(Ptr));
+                //         ctx.node().value().data_col().set(0,(void*)&newticket);
+                //     }
+                //     if(resolve_overload(ctx.root())) {
+                //         mark_and_skip(ctx);
+                //     }
+                // } else {
+                //     sync_value(ctx);
+                // }
             }
         } else {
             ctx.node().value().data_ptr(ptr);
+            sync_value(ctx);
             //Temporary measure as of 0.7.6 until it can be decided wether assign should retype values or if it should always leave it to sync_value to fire
             //The reason for this is sync_value won't resolve overloads unless the datacol and value type don't match, and assign (from equals) makes them match.
-            if(ctx.root().type()==equals_id||ctx.root().sub_type()==equals_id) {
-                if(resolve_overload(ctx.root())) {
-                    mark_and_skip(ctx);
-                }
-            } else {
-                sync_value(ctx);
-            }
+            // if(ctx.root().type()==equals_id||ctx.root().sub_type()==equals_id) {
+            //     if(resolve_overload(ctx.root())) {
+            //         mark_and_skip(ctx);
+            //     }
+            // } else {
+            //     sync_value(ctx);
+            // }
         }
         CHECK_ERROR("Error during "+labels[id]+" get");
 
@@ -294,6 +305,9 @@ namespace Acorn {
         overload_type(id,".'get'(any)",label+"_GET",get_value,[this,is_indirect,id,YAPA_level](Context& ctx){
             YAPA_get(YAPA_level,id,is_indirect,ctx,false,true);
         });
+        overload_type(id,".'lookup'(any)",label+"_LOOKUP",get_value,[this,is_indirect,id,YAPA_level](Context& ctx){
+            YAPA_get(YAPA_level,id,is_indirect,ctx,false,true,false);
+        });
         overload_type(id,".'getOrPut'(any)",label+"_GETORPUT",get_value,[this,YAPA_level,id,is_indirect](Context& ctx){
             YAPA_get(YAPA_level,id,is_indirect,ctx,false,false);
         });
@@ -337,6 +351,28 @@ namespace Acorn {
                     standard_sub_process(ctx);
                     YAPA_init(push_to,ctx.node(),is_indirect);
                 }
+            }
+        };
+
+        x_handlers[id] = [this,id,YAPA_level,is_indirect](Context& ctx){
+            if(!ctx.node().children().empty()) {
+                for(uint32_t i=0;i<ctx.node().children().length();i++) {
+                    if(ctx.node().children()[i].type()==property_id) {ctx.node().children()[i].type(init_property_id);}
+                }
+                if(YAPA_sub_process(ctx,id)) return;
+                Ptr push_to = deadptr;
+                if(is_indirect) {
+                    push_to = resolve_ticket(ctx.node(),sizeof(Ptr),id);
+                } else {
+                    if(ctx.node().value().sub_type()!=0) {
+                        push_to = resolve_ticket(ctx.node(),ctx.node().value().sub_size(),ctx.node().value().sub_type());
+                    } else if(ctx.node().value().type()==string_id) {
+                        push_to = resolve_ticket(ctx.node(),1,char_id);
+                    } else {
+                        push_to = resolve_ticket(ctx.node(),0,duck_id);
+                    }
+                }
+                YAPA_init(push_to,ctx.node(),is_indirect);
             }
         };
 
@@ -428,7 +464,7 @@ namespace Acorn {
             uint32_t lookup_type = 0;
             if(is_live(key.value())&&key.value().type()!=0) {
                 lookup_type = key.value().type();
-                if(is_ptr_alias(lookup_type)) {
+                if(is_mutable_ptr_alias(lookup_type)) {
                     Col& ccol = resolve_to_col(key.getPtr());
                     data = ccol.storage;
                     size = ccol.size;
@@ -487,7 +523,7 @@ namespace Acorn {
             uint32_t lookup_type = 0;
             if(is_live(key.value())&&key.value().type()!=0) {
                 lookup_type = key.value().type();
-                if(is_ptr_alias(lookup_type)) {
+                if(is_mutable_ptr_alias(lookup_type)) {
                     Col& ccol = resolve_to_col(key.getPtr());
                     data = ccol.storage;
                     size = ccol.size;
@@ -504,52 +540,50 @@ namespace Acorn {
             ctx.node().value().set((void*)&ptr);
         });
 
-        overload_type(id,".'push'(any)",label+"_PUSH",make_global_value(id,sizeof(Ptr)),[this,id,YAPA_level](Context& ctx){
-            uint32_t old_type = ctx.node().type();
-            standard_sub_process(ctx);
-            if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
-            Ptr ptr = ctx.node().getPtr(0);
-            CHECK_ERROR("Invalid Ptr for "+labels[id]+" push");
-            Col& col = resolve_YAPA_ptr(ptr,YAPA_level);
-            if(YAPA_level>1) {
-                throw_error("YAPA:"+labels[id]+":push can not push to YAPA levels above 1");
-            } else {
-                if(col.tag==char_id) { //Improve later when I have a proper coercsion system
-                    string str = ctx.node().right().getString(0);
-                    col.reserve(col.length()+str.length());
-                    for(int i=0;i<str.length();i++) {
-                        char c = str.at(i);
-                        col.push((void*)&c);
-                    }
+        if(YAPA_level==1) {
+            overload_type(id,".'push'(any)",label+"_PUSH",make_global_value(id,sizeof(Ptr)),[this,id,YAPA_level](Context& ctx){
+                uint32_t old_type = ctx.node().type();
+                standard_sub_process(ctx);
+                if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
+                Ptr ptr = ctx.node().getPtr(0);
+                CHECK_ERROR("Invalid Ptr for "+labels[id]+" push");
+                Col& col = resolve_YAPA_ptr(ptr,YAPA_level);
+                Value rv = ctx.node().right().c0().value();
+                if(col.tag!=rv.type()&&!(col.empty()||col.tag==duck_id||col.tag==0||(is_mutable_ptr_alias(id)&&is_mutable_ptr_alias(rv.type())))) {
+                    throw_error("Can not push a ",labels[rv.type()]," to a col storing ",labels[col.tag],"s");
+                    ctx.node().value().set((void*)&ptr);
+                    return;
                 } else {
-                    col.push(ctx.node().right().c0().value().get());
+                    ptr.sidx = col.length();
+                    col.push_default();
+                    assign(ptr,rv.data_ptr(),0,rv.type());
                 }
-            }
-            ctx.node().value().set((void*)&ptr);
-        });
-        overload_type(id,"<<any",label+"_PUSH_OP",make_global_value(id,sizeof(Ptr)),[this,id,YAPA_level](Context& ctx){
-            uint32_t old_type = ctx.node().type();
-            standard_sub_process(ctx);
-            if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
-            Ptr ptr = ctx.node().getPtr(0);
-            CHECK_ERROR("Invalid Ptr for "+labels[id]+" push");
-            Col& col = resolve_YAPA_ptr(ptr,YAPA_level);
-            if(YAPA_level>1) {
-                throw_error("YAPA:"+labels[id]+":push can not push to YAPA levels above 1");
-            } else {
-                col.push(ctx.node().right().value().get());
-            }
-            ctx.node().value().set((void*)&ptr);
-        });
-        overload_type(id,".'push_default'",label+"_PUSH_DEFAULT",deadptr,[this,id,YAPA_level](Context& ctx){
-            uint32_t old_type = ctx.node().type();
-            standard_sub_process(ctx);
-            if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
-            Ptr ptr = ctx.node().getPtr(0);
-            CHECK_ERROR("Invalid Ptr for "+labels[id]+" push_default");
-            Col& col = resolve_YAPA_ptr(ptr,YAPA_level);
-            col.push_default();
-        });
+                ctx.node().value().set((void*)&ptr);
+            });
+            overload_type(id,"<<any",label+"_PUSH_OP",make_global_value(id,sizeof(Ptr)),[this,id,YAPA_level](Context& ctx){
+                uint32_t old_type = ctx.node().type();
+                standard_sub_process(ctx);
+                if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
+                Ptr ptr = ctx.node().getPtr(0);
+                CHECK_ERROR("Invalid Ptr for "+labels[id]+" push");
+                Col& col = resolve_YAPA_ptr(ptr,YAPA_level);
+                if(YAPA_level>1) {
+                    throw_error("YAPA:"+labels[id]+":push can not push to YAPA levels above 1");
+                } else {
+                    col.push(ctx.node().right().value().get());
+                }
+                ctx.node().value().set((void*)&ptr);
+            });
+            overload_type(id,".'push_default'",label+"_PUSH_DEFAULT",deadptr,[this,id,YAPA_level](Context& ctx){
+                uint32_t old_type = ctx.node().type();
+                standard_sub_process(ctx);
+                if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
+                Ptr ptr = ctx.node().getPtr(0);
+                CHECK_ERROR("Invalid Ptr for "+labels[id]+" push_default");
+                Col& col = resolve_YAPA_ptr(ptr,YAPA_level);
+                col.push_default();
+            });
+        }
 
         overload_type(id,".'qset'(any,any)",label+"_QSET",deadptr,[this,id,YAPA_level](Context& ctx){
             uint32_t old_type = ctx.node().type();

@@ -1,0 +1,196 @@
+[:] TEST RUNNER
+
+string project_path = "GDSL/mixos-acorn/tests/";
+global string PASSED = "";
+Ptr string test_results;
+list_files_in_directory(project_path).do(tfile => {
+    print(blue("===RUNNING ",tfile," ==="));
+    PASSED = "";
+    compile_and_run(read_file(project_path+tfile));
+    Ptr passed_copy = PASSED.clone;
+    test_results.put(tfile,passed_copy);
+});
+test_results.cells((testname,result) => {
+    if(result.starts("FAIL ")) {
+        print(red(testname,": "),result.substr(5));
+    } else {
+        print(testname,": ",result);
+    }
+});
+
+
+
+
+
+
+[:] OBJECT TESTING
+
+ColColCol class = usubunits.add("savetest.gsu");
+ColCol users = class.add("Users");
+Object u1 = users.Object(
+    Name: "Joe",
+    Age: 42,
+).register("ONE");
+Object u2 = users.Object(
+    Name: "Janice",
+    Age: 40,
+).register("TWO");
+
+
+if(true) {
+    void do_tb(Object user) {
+        user.tb1 = "TX-senate";
+    }
+
+    do_tb(u1);
+    do_tb(u2);
+    do_tb(u1);
+    if(true) {
+        u1.tb1;
+        u2.tb1;
+        DEBUG_ROOT_X_BRIEF;
+    }
+}
+
+if(false) {
+    u1.tb1 = "TX-Senate";
+    string current = "";
+    current = u1.tb1;
+    print(u1.tb1);
+    DEBUG_ROOT_X_BRIEF;
+}
+
+dump_subunit(class,true);
+
+
+[:] COLLECTION TESTING
+
+Collection int nums_a; nums_a.push(3); nums_a.push(6);
+Collection int nums_b; nums_b.push(2); nums_b.push(4);
+Collection Collection int numbers; numbers.push(cast_to(#ptr,nums_a)); numbers.push(nums_b);
+print(nums_a);
+nums_a = nums_b;
+print(nums_a);
+print(numbers);
+Collection Collection int othernumbers;
+othernumbers = numbers;
+nums_a.push(9); nums_b.push(12);
+print(numbers," : ",othernumbers);
+
+[:] MUTABLE OBJECT TESTING
+
+TObject a = TObject(x: 1;);
+TObject b = a;  b.y = 2;
+print(b.y);          // 2   (the write landed)
+print(a.y);          // QUACK!
+b = TObject(z: 3;);
+print(b.z);          // 3
+print(b.x);          // QUACK!
+Collection c = [TObject(k: 1;), TObject(k: 2;)];
+Collection d = c;  d[0].k = 9;
+print(d[0].k);       // 9
+print(c[0].k);       // 1
+print(d[1].k);       // 2   (untouched element copied too)
+
+[:] RECURSION WITH OBJECTS
+
+void recurser(int depth) {
+    if(depth<3) {
+        print("Depth: ",depth);
+        TObject m = TObject(x: 10);
+        print(IV#m);
+        m.y = depth;
+        int t = depth+1;
+        recurser(t);
+        print(m.x," ",m.y);
+    }
+}
+recurser(0);
+
+[:] DATA EXTRACTION SCRIPT
+
+
+ColColCol database = load_subunit("emclasses/data.gsu");
+
+Ptr allraces = database.Ledger.races;
+allraces.do(raceptr => {
+    ColCol race = raceptr;
+});
+
+list_files_in_directory("emclasses/classes").do(file => {
+    ColColCol loaded = load_subunit("emclasses/classes/"+file);
+    Ptr sessions = loaded.Common.Sessions;
+    string csv = "races";
+    Ptr int points_total;
+    sessions.cells((username,userptr) => {
+        Object user = userptr;
+        int points = 0;
+        user.votes.do(candidate => {
+            database.adopt(candidate);
+            points+=stoi(cast_to(#string,*candidate["points"]));
+        });
+        points_total.put(username,points);
+        csv+=",";
+        csv+=username;
+    });
+    for(int i=0;i<allraces.length;i++) {
+        csv+="\n";
+        ColCol race = allraces[i];
+        csv.append(race.label);
+        sessions.cells((username,userptr) => {
+            Object user = userptr;
+            csv+=",";
+            if(user.votes.has(race.label)) {
+                Ptr candidate = user.votes.get(race.label);
+                csv.append(candidate.label);
+            } else {
+                csv+=" X ";
+            }
+        });
+    }
+
+    csv+="\ntiebreaker 1";
+    sessions.cells((username,userptr) => {
+        Object user = userptr;
+        csv+=",";
+        if(user.?tb1) {
+            string current = user.tb1;
+            if(current.length>0) {
+                csv.append(current);
+            } else {
+                csv.append(" X ");
+            }
+        } else {
+            csv.append(" X ");
+        }
+    });
+
+    csv+="\ntiebreaker 2";
+    sessions.cells((username,userptr) => {
+        Object user = userptr;
+        csv+=",";
+        if(user.?tb2) {
+            string current = user.tb2;
+            if(current.length>0) {
+                if(current=="0") {
+                    csv.append(" X ");
+                } else {
+                    csv.append(current);
+                }
+            } else {
+                csv.append(" X ");
+            }
+        } else {
+            csv.append(" X ");
+        }
+    });
+    csv+="\npoints";
+    sessions.cells((username,userptr) => {
+        csv+=",";
+        csv.append(to_string(points_total.get(username)));
+    });
+
+    int flen = file.length;
+    string classcode = file.substr(0,flen-4);
+    write_file("emclasses/csvs/"+classcode+".csv",csv);
+});

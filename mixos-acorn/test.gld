@@ -1,5 +1,3 @@
-int i = 5;
-print(i);
+void addOne(int a) {
 
-
-dump_unit(true);
+}

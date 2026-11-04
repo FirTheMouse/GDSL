@@ -11,12 +11,19 @@ namespace Acorn {
         Compiler_Unit() {init();}
 
         uint32_t setup_unit_data() {
-            return types.add_idx();
+            uint32_t id = types.add_idx();
+            std::string s = "unitdata";
+            types[id].label = s;
+            types.addcell(id,s.data(),s.length(),string_id);
+            return id;
         }
 
         uint32_t unitdata_col = setup_unit_data();
         uint32_t global_value_table_idx = note_value(types[unitdata_col], "global_values", sizeof(Ptr), value_id);
         uint32_t global_node_table_idx = note_value(types[unitdata_col], "global_nodes", sizeof(Ptr), node_id);
+        
+        Ptr global_left_binding_powers_ptr = add_ticket(&types,"left_binding_powers",unitdata_col,4,int_id);
+        Ptr global_right_binding_powers_ptr = add_ticket(&types,"right_binding_powers",unitdata_col,4,int_id);
         
         Stage& walk_handlers = reg_stage("walking"); 
 
@@ -348,21 +355,25 @@ namespace Acorn {
         size_t quote_id = add_token('"',"QUOTE");
         size_t comment_id = reg_id("COMMENT");
         size_t single_quote_id = add_token('\'',"SINGLE_QUOTE");
+        size_t backtick_id = add_token('`',"BACKTICK");
 
-        Node tokenize(const std::string& code) {
+        Node tokenize(const std::string& code, Ptr rootptr = deadptr) {
 
             tokenized_keywords.clear(); 
             for(auto& f : token_registers[0]) {f();}
 
-            uint32_t subunit_index;
-            if(subunits.free.empty()) {
-                subunit_index = subunits.add_idx();
-            } else {
-                subunit_index = subunits.free.pop();
-            }
+            if(!is_live(rootptr)) {
+                uint32_t subunit_index;
+                if(subunits.free.empty()) {
+                    subunit_index = subunits.add_idx();
+                } else {
+                    subunit_index = subunits.free.pop();
+                }
 
-            Ptr rootptr(uid,subunit_index,0,0,0);
-            rootptr.cache = &resolve_to_subunit(rootptr); rootptr.cachelevel = 3;
+                Ptr newrootptr(uid,subunit_index,0,0,0);
+                newrootptr.cache = &resolve_to_subunit(newrootptr); newrootptr.cachelevel = 3;
+                rootptr = newrootptr;
+            }
             Node root = make_root_node(rootptr);
 
             root.name("ROOT");
@@ -375,6 +386,8 @@ namespace Acorn {
 
             ctx.source(code);
             ctx.root(root);
+
+            ctx.parent(unit_ctx);
 
             #if PRINT_ALL
             newline("tokenize pass");
@@ -409,6 +422,9 @@ namespace Acorn {
             }
             endline();
             #endif
+
+            unit_ctx = ctx.parent();
+
             recycle_column(ctx.source_ptr());
             recycle_context(ctx);
 
@@ -418,6 +434,7 @@ namespace Acorn {
         void init_tokenizer() {
             // Literals_Unit::init();
             char_is_split.put(' ',true);
+            char_is_split.put('\n',true);
             tokenizer_state_functions.put(in_alpha_id,[this](Context& ctx) {
                 char c = ctx.source().at(ctx.index());
                 if(char_is_split.getOrDefault(c,false)) {
@@ -819,9 +836,9 @@ namespace Acorn {
             return to_return;
         }
 
-        map<uint32_t,int> left_binding_power;
-        map<uint32_t,int> right_binding_power;
         void set_binding_powers(uint32_t id, int lbp, int rbp) {
+            MapCol<uint32_t,int>& left_binding_power = interpret_col_as<MapCol<uint32_t,int>>(resolve_to_col(global_left_binding_powers_ptr));
+            MapCol<uint32_t,int>& right_binding_power = interpret_col_as<MapCol<uint32_t,int>>(resolve_to_col(global_right_binding_powers_ptr));
             left_binding_power[id] = lbp;
             right_binding_power[id] = rbp;
             if(labels[to_unary_id(id)]==labels[id]+"_unary") {
@@ -831,6 +848,13 @@ namespace Acorn {
             if(labels[to_decl_id(id)]==labels[id]+"_decl") {
                 left_binding_power[to_decl_id(id)] = lbp;
                 right_binding_power[to_decl_id(id)] = rbp;
+            }
+
+            //Kludge because I prefer this extra waste of performance over comprimising the ergonomics of the MapCol.
+            list<CCol*> allbpcells = left_binding_power.allCells();
+            allbpcells << right_binding_power.allCells();
+            for(uint32_t i=0;i<allbpcells.length();i++) {
+                allbpcells[i]->tag = int_id;
             }
         }
 
@@ -951,15 +975,15 @@ namespace Acorn {
             return add_binary_operator(' ',labels[use_id],lbp,rbp,use_id);
         }
 
-        size_t plus_id = add_binary_operator('+',"PLUS", 4, 6);
-        size_t dash_id = add_binary_operator('-',"DASH", 4, 5);
+        size_t plus_id = add_binary_operator('+',"PLUS", 5, 7);
+        size_t dash_id = add_binary_operator('-',"DASH", 5, 6);
+        size_t star_id = add_binary_operator('*',"STAR", 6, 8);
+        size_t slash_id = add_binary_operator('/',"SLASH", 5, 6);
+        size_t percent_id = add_binary_operator('%',"PERCENT", 5, 6);
         size_t rangle_id = add_binary_operator('>',"RANGLE", 4, 5);
         size_t langle_id = add_binary_operator('<',"LANGLE", 4, 5);
         size_t bang_id = add_binary_operator('!',"BANG", 2, 3);
         size_t equals_id = add_binary_operator('=', "EQUALS", 1, 1);
-        size_t star_id = add_binary_operator('*',"STAR", 5, 7);
-        size_t slash_id = add_binary_operator('/',"SLASH", 4, 5);
-        size_t percent_id = add_binary_operator('%',"PERCENT", 4, 5);
         size_t caret_id = add_binary_operator('^',"CARET", 8, 4);
         size_t dollar_id = add_binary_operator('$',"DOLLAR", 8, 9);
         size_t amp_id = add_binary_operator('&',"AMPERSAND", 4, 8);
@@ -1056,6 +1080,9 @@ namespace Acorn {
         uint32_t plus_plus_plus_id = add_binding_token_combo("PLUS_PLUS_PLUS",2,-1,'+','+','+');
         uint32_t plus_equals_plus_id = add_binding_token_combo("PLUS_EQUALS_PLUS",2,-1,'+','=','+');
         uint32_t plus_equals_id = add_binding_token_combo("PLUS_EQUALS",2,3,'+','=');
+        uint32_t dash_equals_id = add_binding_token_combo("DASH_EQUALS",2,3,'-','=');
+        uint32_t star_equals_id = add_binding_token_combo("STAR_EQUALS",2,3,'*','=');
+        uint32_t slash_equals_id = add_binding_token_combo("SLASH_EQUALS",2,3,'/','=');
 
         uint32_t dot_dot_dot_id = add_binding_token_combo("DOT_DOT_DOT",8,9,'.','.','.');
         uint32_t dot_query_id = add_binding_token_combo("DOT_QUERY",8,9,'.','?');
@@ -1129,6 +1156,9 @@ namespace Acorn {
 
 
             a_handlers.default_function = [this](Context& ctx) {
+                MapCol<uint32_t,int>& left_binding_power = interpret_col_as<MapCol<uint32_t,int>>(resolve_to_col(global_left_binding_powers_ptr));
+                MapCol<uint32_t,int>& right_binding_power = interpret_col_as<MapCol<uint32_t,int>>(resolve_to_col(global_right_binding_powers_ptr));
+
                 int left_bp = left_binding_power.getOrDefault(ctx.node().type(), -1);
                 int right_bp = right_binding_power.getOrDefault(ctx.node().type(), -1);
                 // uspan->newline("On "+ctx.node().name().to_std());
@@ -1209,7 +1239,8 @@ namespace Acorn {
                 uint32_t open_id = m==0?rparen_id:rbracket_id;
                 uint32_t close_id = m==0?lparen_id:lbracket_id;
 
-                left_binding_power.put(close_id,10);
+                MapCol<uint32_t,int>& left_binding_power = interpret_col_as<MapCol<uint32_t,int>>(resolve_to_col(global_left_binding_powers_ptr));
+                left_binding_power[close_id] = 10;
 
                 a_handlers[open_id] = [this,close_id](Context& ctx) {
                     // uspan->newline("On "+labels[close_id]);
@@ -1946,6 +1977,8 @@ namespace Acorn {
 
             list<std::string> signatures = derive_signatures(root);
 
+            CHECK_ERROR_VAL(false,"Erorr while deriving signatures for resolve overload");
+
             // for(int i=0;i<signatures.length();i++) {
             //     print(i,": ",signatures[i]);
             // }
@@ -1979,6 +2012,7 @@ namespace Acorn {
                             // } 
                             root.value(make_root_value(root,root.left().value().sub_type(),root.left().value().sub_size()));
                         }
+                        CHECK_ERROR_VAL(true,"Error while assigning the new value to root in resolve overload");
                     }
                     return true;
                 }
@@ -2046,6 +2080,18 @@ namespace Acorn {
             ctx.index(ctx.result().length());
         }
 
+        bool sync_child_value(Node node) {
+            if(!is_live(node.value())) return false;
+            if(is_live(node.value().data_ptr())) {
+                Col& col = node.value().data_col();
+                if(col.tag!=node.value().type()) {
+                    node.value().type(col.tag);
+                    node.value().size(col.element_size);
+                    return true;
+                }
+            }
+            return false;
+        }
         void sync_value(Context ctx, Col* col = nullptr) {
             if(!is_live(ctx.node().value())) return;
             if(!col) {
@@ -2141,23 +2187,8 @@ namespace Acorn {
             }
         }
 
-        bool data_ptr_is_in_my(Ptr& p, uint32_t type_id) {
-            if(p.cachelevel==3) {
-                return (p.cache==&types)&&p.pool==type_id;
-            } else if(p.cachelevel==2) {
-                return p.cache==(&types[type_id]);
-            } else if(p.cachelevel==4) {
-                return (p.cache==this)&&p.subunit==0&&p.pool==type_id;
-            } else if(p.cachelevel>4) {
-                return p.unit==uid&&p.subunit==0&&p.pool==type_id;
-            }
-            return false;
-        }
         bool data_ptr_is_stackable(Ptr& p) {
-            return data_ptr_is_in_my(p,data_store_id);
-        }
-        bool data_ptr_is_in_names(Ptr& p) {
-            return data_ptr_is_in_my(p,name_store_id);
+           return resolve_to_pool(p).tag==stackpool_id;
         }
 
         bool value_is_descendable(Value sval, Node scope) {
@@ -2216,8 +2247,16 @@ namespace Acorn {
         void ascend_all_values(Node n, Node scope, list<Value>& ascended) {
             if(is_live(n.value())) {
                 if(!ascended.has(n.value())&&value_is_descendable(n.value(),scope)) {
-                    n.value().data_ptr().sidx-=1;
-                    ascended << n.value();
+                    Ptr& dataptr = n.value().data_ptr();
+                    if(data_ptr_is_stackable(dataptr)) {
+                        if(dataptr.sidx>0) {
+                            dataptr.sidx-=1;
+                            ascended << n.value();
+                        } else {
+                            throw_error("Attempted to ascend a value that had never been descended: ",node_info(n));
+                            return;
+                        }
+                    }
                 }
             }
             for(uint32_t i=0;i<n.children().length();i++) {
@@ -2228,10 +2267,11 @@ namespace Acorn {
         void call_func(Context& ctx, Node scope) {
             int stack_depth = descend_call_scope(ctx,scope);
             DEBUG_ONLY(if(stack_depth>500) {throw_error("Stack overflow on function call: ",node_info(ctx.node())); return;})
-            for(int i=0;i<ctx.node().children().length();i++) {
+            for(uint32_t i=0;i<ctx.node().children().length();i++) {
                 Node c = ctx.node().children()[i];
                 list<Value> ascended;
                 ascend_all_values(c.right(),scope,ascended);
+                CHECK_ERROR("Error while ascending values");
                 if(ascended.empty()||!ascended.has(c.left().value())) {
                     process_node(ctx,c);
                 } else { //If we're assigning the same value back into itself we need to grab a version of it that's at the newely descended location and then take the ascended version and assign in from that.
@@ -2300,131 +2340,191 @@ namespace Acorn {
             }
         }
     
+        map<uint64_t,std::function<void(void*, void*)>> data_coercion_handlers;
+        void coerce_data(void* from, void* to, uint32_t from_type, uint32_t to_type) {
+            DEBUG_ONLY(if(ERROR_FLAG) {return;})
+            if(from_type==to_type) {memcpy(to, from, is_ptr_alias(from_type)?32:size_of(from_type));} //<- temporary kludge fix for pushes using nodes and values, still need to decide how their stored and sized
+            else if(from_type==int_id && to_type==float_id) {
+                int i = *(int*)from;
+                float f = (float)i;
+                memcpy(to, &f, sizeof(f));
+            }
+            else if(from_type==float_id && to_type==int_id) {
+                float f = *(float*)from;
+                int i = (int)f; //<- may need some extra error handeling in the future because this is narrowing.
+                memcpy(to, &i, sizeof(i));
+            } else if(is_ptr_alias(from_type)&&is_ptr_alias(to_type)) {
+                memcpy(to, from, sizeof(Ptr));
+            } else {
+                uint64_t key = make_overload_key(from_type,to_type);
+                if(data_coercion_handlers.hasKey(key)) {
+                    data_coercion_handlers.get(key)(from,to);
+                } else {
+                    throw_error("No known conversion from ",labels[from_type]," to ",labels[to_type]);
+                }
+            }
+        }
 
-        bool resolve_types(Value lv, Value rv, uint32_t ltype) {
-            uint32_t rtype = rv.type();
+        map<uint32_t,bool> mutable_ptr_alias_lookup;
+        bool register_mutable_ptr_alias(uint32_t type) {
+            mutable_ptr_alias_lookup.put(type,true);
+            return true;
+        }
 
-            if(ltype == duck_id) return true; //Ducks accept anything
-            if(rtype == duck_id) return true; //Ducks also go into anything
-            if(rtype == 0) return false; //If the type is undefined it's probably a bug, check where this manifests in the future and throw_error if always a terminable error
-            if(ltype == rtype) return true; //An exact match, just pass on
-            
-            //Add coercion handlers in the future
+        inline bool is_mutable_ptr_alias(uint32_t type) {
+            return type==string_id||type==collection_id||mutable_ptr_alias_lookup.getOrDefault(type,false); //This will be a registry later, just like this for testing right now
+        }
+        inline bool is_immutable_ptr_alias(uint32_t type) {
+            return is_ptr_alias(type)&&!is_mutable_ptr_alias(type);
+        }
 
-            //throw_error("compiler:resolve_types unhandled type mismatch, ltype: ", labels[ltype]," rtype: ", labels[rtype]);
+        bool sync_cols(Ptr lp, Ptr rp, bool resize_allowed = true) {
+            if(!is_live(lp)) return false;
+            if(!is_live(rp)) return false;
+            Col& lcol = resolve_to_col(lp);
+            Col& rcol = resolve_to_col(rp);
+            bool lhs_on_stack = resolve_to_pool(lp).tag==stackpool_id;
+            if(lcol.tag!=rcol.tag) {
+                DEBUG_ONLY(if(lhs_on_stack&&lp.sidx>1) {print(yellow("WARNING: changing the tag of a stack variable during recursion"));});
+                lcol.tag=rcol.tag;
+            }
+            if(lcol.element_size!=rcol.element_size) {
+                if(lhs_on_stack&&lp.sidx>1) {
+                    throw_error("Attempted to resize a stack variable during recursion");
+                    return true;
+                } else {
+                    uint32_t old_len = lcol.length();
+                    lcol.element_size = rcol.element_size;
+                    if(resize_allowed) {
+                        lcol.resize(lcol.element_size*(old_len));
+                    }
+                }
+            }
+            if(resize_allowed&&lcol.element_size>0) {while(lcol.length()<=lp.sidx) {lcol.push_default();}}
             return false;
         }
 
-       
-        void assign(Value lv, Value rv) {
-            if(rv.data_col().empty()) return; //No data to copy
-
-            Ptr lp = lv.data_ptr();
-            Ptr rp = rv.data_ptr();
+        //Assignment is a direct copy over for POD types, including Ptrs
+        //For mutable types like strings or collections it will instead copy
+        //Assign will retype ducks and undefineds.
+        void assign(Ptr lp, Ptr rp, uint32_t lhs_tag = 0, uint32_t rhs_tag = 0) {
+            if(resolve_to_col(rp).empty()) return; //No data to copy
 
             if(!is_live(lp)) return; //Normally caused by something being delcared but never used, and thus missed by the m pass
-            DEBUG_ONLY(if(!is_live(rp)) {throw_error("right term of equals is invalid"); return;})
-            
-            //Deal with this later when it becomes more useful
-            // if(is_live(lv)) {
-            //     for(int q=0;q<lv.quals().length();q++) {
-            //         Node qual = lv.quals()[q];
-            //         if(is_true_type.getOrDefault(qual.type(),false)) {
-            //             if(resolve_types(lv, rv, qual.type())) {break;}
-            //             else {return;}
-            //         }
-            //     }
-            // }
-            Col& lcol = resolve_to_col(lp);
+            DEBUG_ONLY(if(!is_live(rp)) {throw_error("right term of assign is invalid"); return;})
+        
+            bool is_retyping = false;
+            if(lhs_tag==duck_id) {is_retyping = true;}
+            Col& lcol = resolve_to_col(lp); if(lhs_tag==0) {lhs_tag=lcol.tag;} DEBUG_ONLY(if(lp.gen!=lcol.gen){throw_error("left term of assign ",Ptr_as_string(lp)," is stale while right term is ",Ptr_as_string(rp)); return;});
+            if(lhs_tag==0||lhs_tag==duck_id) {is_retyping = true;}
+            DEBUG_ONLY(if(!lcol.heterogenous&&!is_retyping&&lcol.length()>0&&lp.sidx>=lcol.length()) {throw_error("left term of assign ",Ptr_as_string(lp)," is out of bounds"); return;});
+            Col& rcol = resolve_to_col(rp); if(rhs_tag==0) {rhs_tag=rcol.tag;} DEBUG_ONLY(if(rp.gen!=rcol.gen){throw_error("right term of assign ",Ptr_as_string(rp)," is stale"); return;}); DEBUG_ONLY(if(!rcol.heterogenous&&rp.sidx>=rcol.length()) {throw_error("right term of assign ",Ptr_as_string(rp)," is out of bounds"); return;});
+            bool lhs_on_stack = resolve_to_pool(lp).tag==stackpool_id;
 
-            uint32_t subtype = 0; uint32_t subsize = 0; uint32_t alias = ptr_id;
-
-            Col& rcol = resolve_to_col(rp);
-            if(rcol.tag==string_id) {subtype = char_id; subsize = 1; alias = string_id;}
-            else if(rv.sub_type()!=0) {subtype = rv.sub_type(); subsize = rv.sub_size(); alias = rv.type();}
-            // else if(rcol.tag==ptr_id&&!rcol.empty()) {
-            //     //Alias through one of it's pointers to discern what's at that location
-            //     print(node_to_string(ctx.node()));
-            //     print("(Implment later) Checking column through: ",Ptr_as_string(*(Ptr*)rcol[0]));
-            // }   
-
-            if(is_ptr_alias(lcol.tag)&&is_ptr_alias(rcol.tag)) { //Temporary kludge, figure out Ptr assignment later (this is meant for raw ptrs only, not aliases like string)
-                if(resolve_to_col(lp).heterogenous) {
-                    resolve_to_col(lp).qset(lp.sidx,resolve_ptr(rp),rv.size());
+            if(is_mutable_ptr_alias(rhs_tag)&&!is_immutable_ptr_alias(lhs_tag)) {
+                if(is_retyping) {
+                    if(sync_cols(lp,rp)) {return;}
                 } else {
-                    resolve_to_col(lp).set(lp.sidx,resolve_ptr(rp));
+                    if(!is_ptr_alias(lhs_tag)) {throw_error("A ",labels[rhs_tag]," can not be assigned into a ",labels[lhs_tag]," because a ",labels[lhs_tag]," is not a kind of Ptr"); return;}
                 }
-                return;
-            }
-
-            Ptr subp = deadptr;
-            if(lcol.tag==ptr_id||lcol.tag==string_id||(lcol.heterogenous&&(lv.type()==string_id||lv.type()==ptr_id))) { //Properly fix heterogenaity's interaction with assignment later
-                if(!lcol.empty()) {
-                    if(!lcol.heterogenous&&lp.sidx>=lcol.length()) {
-                        throw_error("compiler:assign left value sidx is out of bounds for col length, L: ",value_info(lv)," R: ",value_info(rv)); return;
-                    }
-                    subp = *(Ptr*)lcol.get(lp.sidx); //The Ptr currently stored to the other collection
-                    if(subtype==0||subsize==0&&is_live(subp)) { //Free the subptr if we're realiasing to a scalar
-                        //print("Recycling subp");
-                        recycle_column(subp);
+                Ptr rsub = *(Ptr*)resolve_ptr(rp);
+                DEBUG_ONLY(if(!is_live(rsub)) {throw_error("right term of assign has a dead mutable Ptr"); return;});
+                Col& rto = resolve_to_col(rsub);
+                DEBUG_ONLY(if(rsub.gen!=rto.gen) {throw_error("right term of assign has a stale mutable Ptr"); return;});
+                uint32_t rto_esize = rto.element_size;
+                uint32_t rto_tag = rto.tag;
+                Ptr ticket = deadptr;
+                if(is_ptr_alias(lhs_tag)) {
+                    ticket = *(Ptr*)resolve_ptr(lp);
+                } 
+                if(!is_live(ticket)) { //||!is_owning(ticket) <- removed this clause because it interfered with ctx_source and would interfere with other refrences, may be wrong logic, may need to be checked elsewhere
+                    if(lhs_on_stack) {
+                        ticket = Acorn::get_ticket(lp,getOrPutPool(resolve_to_subunit(lp),"Names"),rto_esize,rto_tag);
                     } else {
-                        if(is_live(subp)) {
-                            //print("Resetting subp");
-                            Col& subcol = resolve_to_col(subp);
-                            subcol.clear(); subcol.element_size = subsize; subcol.tag = subtype;
-                        } else {
-                            //print("Regnerating subp");
-                            subp = get_ticket(lp.pool,subsize,subtype,&resolve_to_subunit(lp));
-                            resolve_to_col(lp).set(lp.sidx,(void*)&subp);
+                        ticket = get_ticket(lp,rto_esize,rto_tag);
+                    }
+                    resolve_to_col(lp).set(lp.sidx,(void*)&ticket);
+                }
+
+                Col& from = resolve_to_col(rsub);
+                Col& to = resolve_to_col(ticket);
+                if(&from==&to) {return;}
+
+                if(is_mutable_ptr_alias(to.tag)&&is_mutable_ptr_alias(from.tag)) {
+                    if(is_retyping&&to.tag!=from.tag) {to.tag=from.tag;}
+                    while(to.length()>from.length()) {
+                        Ptr popped;
+                        to.pop(&popped);
+                        if(is_owning(popped)) {
+                            recycle(popped);
+                        }
+                    }   
+                    while(from.length()>to.length()) {
+                        to.push_default();
+                    }
+                    uint32_t from_len = from.length();
+                    for(uint32_t i=0;i<from_len;i++) {
+                        ticket.sidx = i; rsub.sidx = i;
+                        assign(ticket,rsub);
+                        CHECK_ERROR("Error on recursive assign for index ",i);
+                    }
+                } else {
+                    if(is_mutable_ptr_alias(to.tag)) {
+                        while(to.length()>0) {
+                            Ptr popped;
+                            to.pop(&popped);
+                            if(is_owning(popped)) {
+                                recycle(popped);
+                            }
+                        }   
+                    } else {
+                        to.erase();
+                    }
+                    if(is_retyping) {
+                        if(sync_cols(ticket,rsub,false)) {return;}
+                        to.resize(from.size);
+                        memcpy(to.storage,from.storage,from.size);
+                    } else {
+                        to.QCol::push_default(from.size);
+                        for(uint32_t i=0;i<from.length();i++) {
+                            coerce_data(from[i],to[i],from.tag,to.tag);
+                            DEBUG_ONLY(if(ERROR_FLAG) {
+                                print(red("Failed to coerce data on iteration "),i,red(" from "),Ptr_as_string(rsub),red(" to "),Ptr_as_string(ticket));
+                                print("From: ");
+                                print_column(resolve_to_col(rsub));
+                                print("To: ");
+                                print_column(resolve_to_col(ticket));
+                                return;
+                            })
                         }
                     }
-                } else if(subtype!=0&&subsize!=0) {
-                    //print("Replacing subp");
-                    subp = get_ticket(lp.pool,subsize,subtype,&resolve_to_subunit(lp));
-                    resolve_to_col(lp).push((void*)&subp);
                 }
-            }
-            Col& col = resolve_to_col(lp); //Realias because the push may have invalidated it earlier
-            if(subtype!=0&&subsize!=0) { //If right is a pointer to a collection
-                if(!col.heterogenous&&col.tag!=alias) { //This was accidentally firing on contexts
-                    //print("Realiasing");
-                    col.element_size = sizeof(Ptr); col.tag=alias;
-                    lv.size(sizeof(Ptr)); lv.type(alias);
-                    col.clear();
-                    subp = get_ticket(lp.pool,subsize,subtype,&resolve_to_subunit(lp));
-                    resolve_to_col(lp).push((void*)&subp);
-                } else {
-                    //print("Replacing");
-                }
-                Ptr dataptr  = *(Ptr*)rv.get();
-                Col& datacol = resolve_to_col(dataptr); //Copy over the data to it's new position
-                Col& subcol = resolve_to_col(subp);
-                subcol.clear();
-                for(int i=0;i<datacol.length();i++) {
-                    subcol.push(datacol[i]);
-                }
-            } else { //If we're the direct value in the store pool
-                if(col.element_size!=rv.size()||col.tag!=rv.type()||lv.type()!=rv.type()) {
-                    // print("Clearing and pushing");
-                    if(lv.type()==float_id&&rv.type()==int_id) {
-                        float f = (float)*(int*)rv.get();
-                        col.set(lp.sidx,(void*)&f);
-                    } else {
-                        lv.retype(rv.type(),rv.size());
-                        col.set(lp.sidx,rv.get());
-                    }
-                } else if(col.empty()) {
-                    //print("Pushing");
-                    col.push(rv.get());
-                } else {
-                    //print("Setting");
-                    if(rv.data_ptr().sidx>=rv.data_col().length()) {
-                        print(yellow("core:assign right value data pointer sub index is out of bounds: "),Ptr_as_string(rv.data_ptr()));
-                    } else {
-                        col.set(lp.sidx,rv.get());
+                resolve_to_col(ticket).cells = resolve_to_col(rsub).cells;
+            } else {
+                if(is_mutable_ptr_alias(lhs_tag)) {
+                    Ptr popped = *(Ptr*)resolve_ptr(lp);
+                    if(is_owning(popped)) {
+                        recycle(popped);
                     }
                 }
+                if(is_retyping) {
+                    if(sync_cols(lp,rp)) {return;}
+                    lcol.set(lp.sidx,resolve_ptr(rp));
+                } else {
+                    coerce_data(resolve_ptr(rp),resolve_ptr(lp),rhs_tag,lhs_tag);
+                    DEBUG_ONLY(if(ERROR_FLAG) {
+                        print(red("Failed to coerce data from "),Ptr_as_string(rp),red(" to "),Ptr_as_string(lp));
+                        print("From: ");
+                        print_column(resolve_to_col(rp));
+                        print("To: ");
+                        print_column(resolve_to_col(lp));
+                        return;
+                    })
+                }
             }
+        }
+        void assign(Value lv, Value rv) {
+            assign(lv.data_ptr(),rv.data_ptr(),lv.type(),rv.type());
         }
         void assign(Node left, Node right) {
             Value rv = right.value();
@@ -2432,11 +2532,66 @@ namespace Acorn {
             bool numeric_mismatch = (lv.type()==float_id&&rv.type()==int_id);
             if(left.type()==to_decl_id(amp_id)) {
                 left.value().data_ptr(right.value().data_ptr());
-            } else if(left.type()==var_decl_id&&right.value().type()!=string_id&&left.value().type()!=duck_id&&!numeric_mismatch) {
+            } else if(left.type()==var_decl_id&&!is_mutable_ptr_alias(right.value().type())&&left.value().type()!=duck_id&&!numeric_mismatch) {
                 left.set(right.get());
             } else {
                 assign(lv,rv);
             }
+        }
+
+
+        bool compare_data(void* from, void* to, uint32_t from_type, uint32_t to_type) {
+            DEBUG_ONLY(if(ERROR_FLAG) {return false;})
+            if(from_type==to_type) {return memcmp(to, from, is_ptr_alias(from_type)?32:size_of(from_type))==0;} //<- temporary kludge fix for pushes using nodes and values, still need to decide how their stored and sized
+            else if(from_type==int_id && to_type==float_id) {
+                return (double)*(int*)from == (double)*(float*)to;
+            } else if(from_type==float_id && to_type==int_id) {
+                return (double)*(float*)from == (double)*(int*)to;
+            } else if(is_ptr_alias(from_type)&&is_ptr_alias(to_type)) {
+                return *(Ptr*)to == *(Ptr*)from;
+            } else {
+                //Add extra overloadable slots in the future like for data coercion
+                    // uint64_t key = make_overload_key(from_type,to_type);
+                    // if(data_coercion_handlers.hasKey(key)) {
+                    //     data_coercion_handlers.get(key)(from,to);
+                    // } else {
+                    //     throw_error("No known conversion from ",labels[from_type]," to ",labels[to_type]);
+                    // }
+            }
+            return false;
+        }
+        bool compare(Ptr lp, Ptr rp, uint32_t lhs_tag = 0, uint32_t rhs_tag = 0) {
+            if(resolve_to_col(rp).empty()) return false; //No data to compare
+            if(!is_live(lp)) return false; //Normally caused by something being delcared but never used, and thus missed by the m pass
+            DEBUG_ONLY(if(!is_live(rp)) {throw_error("right term of compare is invalid"); return false;})
+            Col& lcol = resolve_to_col(lp); if(lhs_tag==0) {lhs_tag=lcol.tag;} DEBUG_ONLY(if(lp.gen!=lcol.gen){throw_error("left term of compare is stale"); return false;});
+            DEBUG_ONLY(if(!lcol.heterogenous&&lcol.length()>0&&lp.sidx>=lcol.length()) {throw_error("left term of compare is out of bounds"); return false;});
+            Col& rcol = resolve_to_col(rp); if(rhs_tag==0) {rhs_tag=rcol.tag;} DEBUG_ONLY(if(rp.gen!=rcol.gen){throw_error("right term of compare is stale"); return false;}); DEBUG_ONLY(if(!rcol.heterogenous&&rp.sidx>=rcol.length()) {throw_error("right term of compare is out of bounds"); return false;});
+
+            if(is_ptr_alias(rhs_tag)&&is_ptr_alias(lhs_tag)) {
+                Ptr lsub = *(Ptr*)resolve_ptr(lp);
+                Ptr rsub = *(Ptr*)resolve_ptr(rp);
+                if(is_mutable_ptr_alias(rhs_tag)&&is_mutable_ptr_alias(lhs_tag)) {
+                    Col& rsubcol = resolve_to_col(rsub);
+                    Col& lsubcol = resolve_to_col(lsub);
+                    if(lsubcol.length()==rsubcol.length()) {
+                        for(uint32_t i=0;i<rsubcol.length();i++) {
+                            lsub.sidx = i;
+                            rsub.sidx = i;
+                            if(!compare(lsub,rsub)) {
+                                return false;
+                            }
+                        }
+                    } else {
+                        return false;
+                    }
+                } else {
+                    return lsub == rsub;
+                }
+            } else {
+                return compare_data(resolve_ptr(lp),resolve_ptr(rp),lhs_tag,rhs_tag);
+            }
+            return true;
         }
 
 
@@ -2788,6 +2943,84 @@ namespace Acorn {
             Ptr p = cursor_get(ctx,2,false); bool v = is_live(p); ctx.node().value().set((void*)&v);
         },sizeof(bool),bool_id);
 
+        bool math_resolve_sub_process(Context& ctx) {
+            if(is_live(ctx.node().value())&&ctx.node().value().type()!=0) return true;  
+            standard_sub_process(ctx);
+            resolve_overload(ctx);
+            if(!is_live(ctx.node().value())) {
+                Value lv = ctx.node().left().value();
+                Value rv = ctx.node().right().value();
+                CHECK_ERROR_VAL(true,"Error while getting children values");
+                if((is_live(lv)&&lv.type()==float_id)||(is_live(rv)&&rv.type()==float_id)) {
+                    ctx.node().value(make_root_value(ctx.node(),float_id,4));
+                } else {
+                    ctx.node().value(make_root_value(ctx.node(),lv.type(),lv.size()));
+                }
+            }
+            return false;
+        }
+        inline float num_as_float(Value v){return v.type()==float_id ? *(float*)v.get() : (float)*(int*)v.get();}
+        bool math_sub_process(Context& ctx) {
+            Node node = ctx.node();
+            uint32_t old_type = node.type();
+            process_child(ctx,0);
+            CHECK_ERROR_VAL(true,"compiler::math error while processing left operand");
+            if(node.type()!=old_type) {standard_process(ctx); return true;}
+            Node left = node.left();
+            uint32_t lt = left.value().type();
+            if(is_mutable_ptr_alias(lt)) {
+                return true;
+            }
+            DEBUG_ONLY(if(lt!=int_id&&lt!=float_id) {throw_error("compiler::math left operand ",labels[lt]," is not int or float"); return true;})
+        
+            if(node.value().type()!=lt) node.value().retype(lt,4);
+            node.value().set(node.get(0));
+        
+            process_child(ctx,1);
+            CHECK_ERROR_VAL(true,"compiler::math error while processing right operand");
+            if(node.type()!=old_type) {standard_process(ctx); return true;}
+            Node right = node.right();
+            uint32_t rt = right.value().type();
+            DEBUG_ONLY(if(rt!=int_id&&rt!=float_id) {throw_error("compiler::math right operand ",labels[rt]," is not int or float"); return true;})
+            if(lt==int_id&&rt==float_id) {
+                float f = (float)*(int*)node.value().get();
+                node.value().retype(float_id,4);
+                node.value().set(&f);
+            }
+            return false;
+        }
+        bool compare_sub_process(Context& ctx, bool& use_float, float& lf, float& rf, int& li, int& ri) {
+            Node node = ctx.node();
+            uint32_t old_type = node.type();
+
+            process_child(ctx,0);
+            CHECK_ERROR_VAL(true,"compare: error processing left operand");
+            if(node.type()!=old_type) {standard_process(ctx); return true;}
+
+            Value lv = node.left().value();
+            uint32_t lt = lv.type();
+            if(lt!=int_id&&lt!=float_id) {throw_error("compare: left operand ",labels[lt]," is not int or float"); return true;}
+            if(lt==float_id) lf = *(float*)lv.get();
+            else             li = *(int*)lv.get();
+
+            process_child(ctx,1);
+            CHECK_ERROR_VAL(true,"compare: error processing right operand");
+            if(node.type()!=old_type) {standard_process(ctx); return true;}
+
+            Value rv = node.right().value();
+            uint32_t rt = rv.type();
+            if(rt!=int_id&&rt!=float_id) {throw_error("compare: right operand ",labels[rt]," is not int or float"); return true;}
+
+            use_float = (lt==float_id||rt==float_id);
+            if(use_float) {
+                if(lt==int_id) lf = (float)li;
+                rf = num_as_float(rv);
+            } else {
+                ri = *(int*)rv.get();
+            }
+            return false;
+        }
+
         void init() override {
             init_literals();
             init_tokenizer();
@@ -2822,6 +3055,10 @@ namespace Acorn {
 
             register_type("Header",header_id,sizeof(Ptr));
             value_printers[header_id] = [this](Context& ctx){ctx.source(Ptr_as_string(*(Ptr*)ctx.value().get()));};
+
+            register_type("Collection",collection_id,sizeof(Ptr));
+            value_printers[collection_id] = [this](Context& ctx){ctx.source().col().clear(); ctx.source().push("["); Ptr ptr = *(Ptr*)ctx.value().get(); Col& col = resolve_to_col(ptr); for(uint32_t i=0;i<col.length();i++) {if(i>0) {ctx.source().push(", ");} ptr.sidx = i; ctx.source().push(value_as_string(ptr));} ctx.source().push("]");};
+
 
             set_binding_powers(random_combo_id,8,9);
 
@@ -3043,6 +3280,7 @@ namespace Acorn {
                 if(is_live(ctx.node().parent())) {
                     if(!ctx.node().children().empty()) {
                         assign(ctx.node(),ctx.node().left());
+                        CHECK_ERROR("Failed to return because assign failed");
                         //uspan->log("AFTER ASSIGN:\n",node_to_string(ctx.node()));
                     }
                     if(ctx.node().parent().type()!=equals_rangle_id) {
@@ -3064,11 +3302,9 @@ namespace Acorn {
                 if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
                 CHECK_ERROR("Attempted to execute equals while another error was flagged");
                 assign(ctx.node().left(),ctx.node().right());
-                // if(ctx.node().children().length()==2) {
-                //     backwards_sub_process(ctx);
-                //     DEBUG_ONLY(if(ERROR_FLAG){log(red("Attempted to execute equals while another error was flagged")); return;})
-                //     assign(ctx.node().left(),ctx.node().right());
-                // }
+                if(sync_child_value(ctx.node().left())) {
+                    resolve_overload(ctx.node());
+                }
             };
 
             make_tokenized_keyword("any",any_id);
@@ -3078,7 +3314,7 @@ namespace Acorn {
                 standard_sub_process(ctx);
                 resolve_overload(ctx);
                 if(!is_live(ctx.node().value())) {
-                    ctx.node().value(make_root_value(ctx.root(),bool_id));
+                    ctx.node().value(make_root_value(ctx.node(),bool_id,1));
                 }
             };
             x_handlers[to_unary_id(bang_id)] = [this](Context& ctx){
@@ -3277,196 +3513,270 @@ namespace Acorn {
                     ctx.node().name().push(c);
                 }
             };
+            tokenizer_state_functions[backtick_id] = [this](Context& ctx) {
+                char c = ctx.source().at(ctx.index());
+
+                if(ctx.node().quals().empty()) {
+                    Node open_token = copy_as_token(ctx.node());
+                    ctx.node().quals() << open_token;
+                    ctx.node().type(string_id);
+                    ctx.node().name().col().clear();
+                }
+
+                if(c == '`') {
+                    ctx.state(0);
+                    Node closer = copy_as_token(ctx.node().quals()[0]);
+                    closer.x(at_x); closer.y(at_y);
+                    ctx.node().quals() << closer;
+                    if(ctx.node().name().length()==1) {
+                        ctx.node().type(char_id);
+                    }
+                } else if(c == '\\' && ctx.index()+1<ctx.source().length()) {
+                    char next = ctx.source().at(ctx.index() + 1);
+                    switch(next) {
+                        case 'n':  ctx.node().name().push('\n'); break;
+                        case 't':  ctx.node().name().push('\t'); break;
+                        case 'r':  ctx.node().name().push('\r'); break;
+                        default: at_x -= 1.0f; ctx.node().name().push(next); break;
+                    }
+                    at_x += 1.0f;
+                    ctx.index()++;
+                } else if(c == '\n') {
+                    ctx.node().name().push('\n');
+                    at_y += 1.0f;
+                    at_x = -1.0f;
+                } else {
+                    ctx.node().name().push(c);
+                }
+            };
             r_handlers[equals_equals_id] = [this](Context& ctx){
                 standard_sub_process(ctx);
                 resolve_overload(ctx);
-                if(!is_live(ctx.node().value())) ctx.node().value(make_value(ctx.root(),bool_id));
+                if(!is_live(ctx.node().value())) ctx.node().value(make_root_value(ctx.node(),bool_id,1));
             };
             x_handlers[equals_equals_id] = [this](Context& ctx){
                 uint32_t old_type = ctx.node().type();
                 standard_sub_process(ctx);
                 if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
+                bool b = compare(ctx.node().left().value().data_ptr(),ctx.node().right().value().data_ptr(),ctx.node().left().value().type(),ctx.node().right().value().type());
+                ctx.node().value().set((void*)&b);
+            };
+            r_handlers[bang_equals_id] = [this](Context& ctx){
+                standard_sub_process(ctx);
+                resolve_overload(ctx);
+                if(!is_live(ctx.node().value())) ctx.node().value(make_root_value(ctx.node(),bool_id,1));
+            };
+            x_handlers[bang_equals_id] = [this](Context& ctx){
+                uint32_t old_type = ctx.node().type();
+                standard_sub_process(ctx);
+                if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
+                bool b = !compare(ctx.node().left().value().data_ptr(),ctx.node().right().value().data_ptr(),ctx.node().left().value().type(),ctx.node().right().value().type());
+                ctx.node().value().set((void*)&b);
             };
 
             r_handlers[langle_id] = [this](Context& ctx){
                 standard_sub_process(ctx);
                 resolve_overload(ctx);
-                if(!is_live(ctx.node().value())) ctx.node().value(make_value(ctx.root(),bool_id));
+                if(!is_live(ctx.node().value())) ctx.node().value(make_root_value(ctx.node(),bool_id,1));
             };
             x_handlers[langle_id] = [this](Context& ctx){
-                uint32_t old_type = ctx.node().type();
-                standard_sub_process(ctx);
-                if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
-                void* p1 = ctx.node().children()[0].value().get();
-                void* p2 = ctx.node().children()[1].value().get();
-                DEBUG_ONLY(if(ERROR_FLAG){return;})
-                bool result =      
-                    *(int*)p1
-                    <
-                    *(int*)p2
-                ;
-                ctx.node().value().set((void*)&result);
+                bool uf; float lf,rf; int li,ri;
+                if(compare_sub_process(ctx,uf,lf,rf,li,ri)) return;
+                bool b = uf ? (lf<rf) : (li<ri);
+                ctx.node().value().set((void*)&b);
             };
 
             r_handlers[rangle_id] = [this](Context& ctx){
                 standard_sub_process(ctx);
                 resolve_overload(ctx);
-                if(!is_live(ctx.node().value())) ctx.node().value(make_value(ctx.root(),bool_id));
+                if(!is_live(ctx.node().value())) ctx.node().value(make_root_value(ctx.node(),bool_id,1));
             };
             x_handlers[rangle_id] = [this](Context& ctx){
-                uint32_t old_type = ctx.node().type();
-                standard_sub_process(ctx);
-                if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
-                void* p1 = ctx.node().children()[0].value().get();
-                void* p2 = ctx.node().children()[1].value().get();
-                DEBUG_ONLY(if(ERROR_FLAG){return;})
-                bool result =      
-                    *(int*)p1
-                    >
-                    *(int*)p2
-                ;
-                ctx.node().value().set((void*)&result);
-            };
-
-
-            r_handlers[rangle_equals_id] = [this](Context& ctx){
-                standard_sub_process(ctx);
-                resolve_overload(ctx);
-                if(!is_live(ctx.node().value())) ctx.node().value(make_value(ctx.root(),bool_id));
-            };
-            x_handlers[rangle_equals_id] = [this](Context& ctx){
-                uint32_t old_type = ctx.node().type();
-                standard_sub_process(ctx);
-                if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
-                void* p1 = ctx.node().children()[0].value().get();
-                void* p2 = ctx.node().children()[1].value().get();
-                DEBUG_ONLY(if(ERROR_FLAG){return;})
-                int result =      
-                    *(int*)p1
-                    >=
-                    *(int*)p2
-                ;
-                ctx.node().value().set((void*)&result);
+                bool uf; float lf,rf; int li,ri;
+                if(compare_sub_process(ctx,uf,lf,rf,li,ri)) return;
+                bool b = uf ? (lf>rf) : (li>ri);
+                ctx.node().value().set((void*)&b);
             };
 
             r_handlers[langle_equals_id] = [this](Context& ctx){
                 standard_sub_process(ctx);
                 resolve_overload(ctx);
-                if(!is_live(ctx.node().value())) ctx.node().value(make_value(ctx.root(),bool_id));
+                if(!is_live(ctx.node().value())) ctx.node().value(make_root_value(ctx.node(),bool_id,1));
             };
             x_handlers[langle_equals_id] = [this](Context& ctx){
-                uint32_t old_type = ctx.node().type();
-                standard_sub_process(ctx);
-                if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
-                void* p1 = ctx.node().children()[0].value().get();
-                void* p2 = ctx.node().children()[1].value().get();
-                DEBUG_ONLY(if(ERROR_FLAG){return;})
-                int result =      
-                    *(int*)p1
-                    <=
-                    *(int*)p2
-                ;
-                ctx.node().value().set((void*)&result);
+                bool uf; float lf,rf; int li,ri;
+                if(compare_sub_process(ctx,uf,lf,rf,li,ri)) return;
+                bool b = uf ? (lf<=rf) : (li<=ri);
+                ctx.node().value().set((void*)&b);
             };
 
-
-            // r_handlers[plus_equals_id] = [this](Context& ctx){
-            //     if(is_live(ctx.node().value()) && ctx.node().value().type() != 0) return;
-            //     standard_sub_process(ctx);
-            //     resolve_overload(ctx);
-            // };
-
-            r_handlers[plus_id] = [this](Context& ctx){
-                if(is_live(ctx.node().value()) && ctx.node().value().type() != 0) return;
+            r_handlers[rangle_equals_id] = [this](Context& ctx){
                 standard_sub_process(ctx);
                 resolve_overload(ctx);
-                if(!is_live(ctx.node().value())) ctx.node().value(make_value(ctx.root(),int_id));
+                if(!is_live(ctx.node().value())) ctx.node().value(make_root_value(ctx.node(),bool_id,1));
+            };
+            x_handlers[rangle_equals_id] = [this](Context& ctx){
+                bool uf; float lf,rf; int li,ri;
+                if(compare_sub_process(ctx,uf,lf,rf,li,ri)) return;
+                bool b = uf ? (lf>=rf) : (li>=ri);
+                ctx.node().value().set((void*)&b);
             };
 
+            r_handlers[plus_id] = [this](Context& ctx){math_resolve_sub_process(ctx);};
             x_handlers[plus_id] = [this](Context& ctx){
-                uint32_t old_type = ctx.node().type();
-                standard_sub_process(ctx);
-                if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
-                void* p1 = ctx.node().children()[0].value().get();
-                CHECK_ERROR("Left arg of plus is invalid");
-                void* p2 = ctx.node().children()[1].value().get();
-                CHECK_ERROR("Right arg of plus is invalid");
-                int result =      
-                    *(int*)p1
-                    +
-                    *(int*)p2
-                ;
-                ctx.node().value().set((void*)&result);
+                if(math_sub_process(ctx)) {
+                    CHECK_ERROR("Failure in plus during math sub process");
+                    if(is_mutable_ptr_alias(ctx.node().left().value().type())) {
+                        uint32_t old_type = ctx.node().type();
+                        process_child(ctx,1);
+                        CHECK_ERROR("Failure while processing right term of plus with mutable YAPA lhs");
+                        if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
+                        Ptr toptr = ctx.node().getPtr(0);
+                        Col& to = resolve_to_col(toptr);
+                        Ptr newtoptr = resolve_ticket(ctx.node(),to.element_size,to.tag);
+                        assign(ctx.node().value(),ctx.node().left().value());
+                        DEBUG_ONLY(if(newtoptr.gen!=resolve_to_col(newtoptr).gen){throw_error("Compiler:plus newptr ",Ptr_as_string(newtoptr)," became stale after intial assign"); return;});
+                        CHECK_ERROR("Failure during intial assign for plus"); 
+                        uint32_t rtype = ctx.node().right().value().type();
+                        if(is_mutable_ptr_alias(rtype)&&resolve_to_col(newtoptr).tag!=rtype) {
+                            Ptr fromptr = ctx.node().getPtr(1);
+                            uint32_t from_len = resolve_to_col(fromptr).length();
+                            for(uint32_t i=0;i<from_len;i++) {
+                                newtoptr.sidx = resolve_to_col(newtoptr).length();
+                                fromptr.sidx = i;
+                                resolve_to_col(newtoptr).push_default();
+                                assign(newtoptr,fromptr);
+                                CHECK_ERROR("Failure during loop assign in plus to newptr ",Ptr_as_string(newtoptr)," at index ",i);
+                            }
+                        } else {
+                            newtoptr.sidx = resolve_to_col(newtoptr).length();
+                            resolve_to_col(newtoptr).push_default();
+                            assign(newtoptr,ctx.node().right().value().data_ptr(),0,ctx.node().right().value().type());
+                            CHECK_ERROR("Failure during assign in plus to newptr ",Ptr_as_string(newtoptr));
+                        }
+                    }
+                    return;
+                }
+                if(ctx.node().value().type()==float_id) {
+                    float& acc = *(float*)ctx.node().value().get();
+                    acc += num_as_float(ctx.node().right().value());                  
+                } else {
+                    *(int*)ctx.node().value().get() += *(int*)ctx.node().right().get();
+                }
             };
-
-            r_handlers[dash_id] = [this](Context& ctx){
-                if(is_live(ctx.node().value()) && ctx.node().value().type() != 0) return;
+      
+            r_handlers[plus_equals_id] = [this](Context& ctx){
+                if(is_live(ctx.node().value())&&ctx.node().value().type()!=0) return;
                 standard_sub_process(ctx);
                 resolve_overload(ctx);
-                if(!is_live(ctx.node().value())) ctx.node().value(make_value(ctx.root(),int_id));
+                ctx.node().value(ctx.node().left().value());
             };
+            x_handlers[plus_equals_id] = [this](Context& ctx){
+                if(math_sub_process(ctx)) {
+                    CHECK_ERROR("Failure in plus equals during math sub process");
+                    if(is_mutable_ptr_alias(ctx.node().left().value().type())) {
+                        uint32_t old_type = ctx.node().type();
+                        process_child(ctx,1);
+                        CHECK_ERROR("Failure while processing right term of plus equals with mutable YAPA lhs");
+                        if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
+                        ctx.node().value(ctx.node().left().value());
+                        Ptr toptr = ctx.node().getPtr(0);
+                        Col& to = resolve_to_col(toptr);
+                        uint32_t rtype = ctx.node().right().value().type();
+                        if(is_mutable_ptr_alias(rtype)&&resolve_to_col(toptr).tag!=rtype) {
+                            Ptr fromptr = ctx.node().getPtr(1);
+                            uint32_t from_len = resolve_to_col(fromptr).length();
+                            for(uint32_t i=0;i<from_len;i++) {
+                                toptr.sidx = resolve_to_col(toptr).length();
+                                fromptr.sidx = i;
+                                resolve_to_col(toptr).push_default();
+                                assign(toptr,fromptr);
+                            }
+                        } else {
+                            toptr.sidx = resolve_to_col(toptr).length();
+                            resolve_to_col(toptr).push_default();
+                            assign(toptr,ctx.node().right().value().data_ptr(),0,ctx.node().right().value().type());
+                        }
+                    }
+                    return;
+                }
+                ctx.node().value(ctx.node().left().value());
+                if(ctx.node().value().type()==float_id) {
+                    float& acc = *(float*)ctx.node().value().get();
+                    acc += num_as_float(ctx.node().right().value());                  
+                } else {
+                    *(int*)ctx.node().value().get() += *(int*)ctx.node().right().get();
+                }
+            };
+
+            r_handlers[dash_id] = [this](Context& ctx){math_resolve_sub_process(ctx);};
             x_handlers[dash_id] = [this](Context& ctx){
-                uint32_t old_type = ctx.node().type();
-                standard_sub_process(ctx);
-                if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
-                void* p1 = ctx.node().children()[0].value().get();
-                void* p2 = ctx.node().children()[1].value().get();
-                DEBUG_ONLY(if(ERROR_FLAG){return;})
-                int result =      
-                    *(int*)p1
-                    -
-                    *(int*)p2
-                ;
-                ctx.node().value().set((void*)&result);
+                if(math_sub_process(ctx)) {return;}
+                if(ctx.node().value().type()==float_id) {
+                    float& acc = *(float*)ctx.node().value().get();
+                    acc -= num_as_float(ctx.node().right().value());                  
+                } else {
+                    *(int*)ctx.node().value().get() -= *(int*)ctx.node().right().get();
+                }
             };
-
-            r_handlers[star_id] = [this](Context& ctx){
-                if(is_live(ctx.node().value()) && ctx.node().value().type() != 0) return;
+            r_handlers[dash_equals_id] = [this](Context& ctx){
+                if(is_live(ctx.node().value())&&ctx.node().value().type()!=0) return;
                 standard_sub_process(ctx);
                 resolve_overload(ctx);
-                if(!is_live(ctx.node().value())) ctx.node().value(make_value(ctx.root(),int_id));
+                ctx.node().value(ctx.node().left().value());
             };
+            x_handlers[dash_equals_id] = [this](Context& ctx){
+                if(math_sub_process(ctx)) {return;}
+                ctx.node().value(ctx.node().left().value());
+                if(ctx.node().value().type()==float_id) {
+                    float& acc = *(float*)ctx.node().value().get();
+                    acc -= num_as_float(ctx.node().right().value());                  
+                } else {
+                    *(int*)ctx.node().value().get() -= *(int*)ctx.node().right().get();
+                }
+            };
+
+            r_handlers[star_id] = [this](Context& ctx){math_resolve_sub_process(ctx);};
             x_handlers[star_id] = [this](Context& ctx){
-                uint32_t old_type = ctx.node().type();
-                standard_sub_process(ctx);
-                if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
-                void* p1 = ctx.node().children()[0].value().get();
-                void* p2 = ctx.node().children()[1].value().get();
-                DEBUG_ONLY(if(ERROR_FLAG){return;})
-                int result =      
-                    *(int*)p1
-                    *
-                    *(int*)p2
-                ;
-                ctx.node().value().set((void*)&result);
+                if(math_sub_process(ctx)) {return;}
+                if(ctx.node().value().type()==float_id) {
+                    float& acc = *(float*)ctx.node().value().get();
+                    acc *= num_as_float(ctx.node().right().value());                  
+                } else {
+                    *(int*)ctx.node().value().get() *= *(int*)ctx.node().right().get();
+                }
             };
-
-            r_handlers[slash_id] = [this](Context& ctx){
-                if(is_live(ctx.node().value()) && ctx.node().value().type() != 0) return;
+            r_handlers[star_equals_id] = [this](Context& ctx){
+                if(is_live(ctx.node().value())&&ctx.node().value().type()!=0) return;
                 standard_sub_process(ctx);
                 resolve_overload(ctx);
-                if(!is_live(ctx.node().value())) ctx.node().value(make_value(ctx.root(),int_id));
+                ctx.node().value(ctx.node().left().value());
             };
+            x_handlers[star_equals_id] = x_handlers[star_id];
+
+            r_handlers[slash_id] = [this](Context& ctx){math_resolve_sub_process(ctx);};
             x_handlers[slash_id] = [this](Context& ctx){
-                uint32_t old_type = ctx.node().type();
-                standard_sub_process(ctx);
-                if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
-                void* p1 = ctx.node().children()[0].value().get();
-                void* p2 = ctx.node().children()[1].value().get();
-                DEBUG_ONLY(if(ERROR_FLAG){return;})
-                int result =      
-                    *(int*)p1
-                    /
-                    *(int*)p2
-                ;
-                ctx.node().value().set((void*)&result);
+                if(math_sub_process(ctx)) {return;}
+                if(ctx.node().value().type()==float_id) {
+                    float& acc = *(float*)ctx.node().value().get();
+                    acc /= num_as_float(ctx.node().right().value());                  
+                } else {
+                    *(int*)ctx.node().value().get() /= *(int*)ctx.node().right().get();
+                }
             };
+            r_handlers[slash_equals_id] = [this](Context& ctx){
+                if(is_live(ctx.node().value())&&ctx.node().value().type()!=0) return;
+                standard_sub_process(ctx);
+                resolve_overload(ctx);
+                ctx.node().value(ctx.node().left().value());
+            };
+            x_handlers[slash_equals_id] = x_handlers[slash_id];
 
             r_handlers[percent_id] = [this](Context& ctx){
                 if(is_live(ctx.node().value()) && ctx.node().value().type() != 0) return;
                 standard_sub_process(ctx);
                 resolve_overload(ctx);
-                if(!is_live(ctx.node().value())) ctx.node().value(make_value(ctx.root(),int_id));
+                if(!is_live(ctx.node().value())) ctx.node().value(make_root_value(ctx.node(),int_id,4));
             };
             x_handlers[percent_id] = [this](Context& ctx){
                 uint32_t old_type = ctx.node().type();
@@ -3487,19 +3797,36 @@ namespace Acorn {
                 if(is_live(ctx.node().value()) && ctx.node().value().type() != 0) return;
                 standard_sub_process(ctx);
                 resolve_overload(ctx);
-                if(!is_live(ctx.node().value())) ctx.node().value(make_value(ctx.root(),int_id));
+                if(!is_live(ctx.node().value())) {
+                    Value cv = ctx.node().children().empty() ? Value(deadptr) : ctx.node().c0().value();
+                    if(is_live(cv)&&cv.type()==float_id) ctx.node().value(make_root_value(ctx.node(),float_id,4));
+                    else                                  ctx.node().value(make_root_value(ctx.node(),int_id,4));
+                }
             };
             x_handlers[to_unary_id(dash_id)] = [this](Context& ctx){
-                int neg = -(*(int*)ctx.node().children()[0].value().get());
-                ctx.node().value().set((void*)&neg);
+                uint32_t old_type = ctx.node().type();
+                standard_sub_process(ctx);
+                CHECK_ERROR("compiler::unarydash error processing operand");
+                if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
+                Value cv = ctx.node().c0().value();
+                uint32_t ct = cv.type();
+                if(ct==float_id) {
+                    float neg = -(*(float*)cv.get());
+                    if(ctx.node().value().type()!=float_id) ctx.node().value().retype(float_id,4);
+                    ctx.node().value().set((void*)&neg);
+                } else if(ct==int_id) {
+                    int neg = -(*(int*)cv.get());
+                    if(ctx.node().value().type()!=int_id) ctx.node().value().retype(int_id,4);
+                    ctx.node().value().set((void*)&neg);
+                } else {
+                    throw_error("compiler::unarydash operand ",labels[ct]," is not int or float");
+                }
             };
 
             uint32_t tilde_amp_id = add_binding_unary_token_combo("TILDE_AMP",9,10,'~','&');
             r_handlers[tilde_amp_id] = [this](Context& ctx){
                 if(!is_live(ctx.node().value())) {
-                    ctx.node().value(make_value(ctx.root()));
-                    ctx.node().value().type(node_id);
-                    ctx.node().value().size(sizeof(Ptr));
+                    ctx.node().value(make_root_value(ctx.node(),node_id,sizeof(Ptr)));
                 }
                 else return;
                 resolve_overload(ctx);
@@ -3513,48 +3840,95 @@ namespace Acorn {
                 ctx.node().value().set((void*)&n);
             };
 
+
             x_handlers[plus_plus_id] = [this](Context& ctx){
                 uint32_t old_type = ctx.node().type();
                 standard_sub_process(ctx);
                 if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
-                if(ctx.node().c0().value().size()!=sizeof(Ptr)) {throw_error("can't plus_plus because the node does not have storage for a Ptr"); return;}
-                Ptr& p = ctx.node().getPtr(0);
-                p.sidx+=1;
+                uint32_t lt = ctx.node().left().value().type();
+                if(lt==int_id) {
+                    ctx.node().value(ctx.node().left().value());
+                    ctx.node().getInt()++;
+                } else if(lt==float_id) {
+                    ctx.node().value(ctx.node().left().value());
+                    ctx.node().getFloat()++;
+                } else if(is_ptr_alias(lt)) {
+                    Ptr& p = ctx.node().getPtr(0);
+                    if(is_mutable_ptr_alias(lt)) {
+                        resolve_to_col(p).push_default();
+                    } else {
+                        p.sidx+=1;
+                    }
+                }
             };
             x_handlers[dash_dash_id] = [this](Context& ctx){
                 uint32_t old_type = ctx.node().type();
                 standard_sub_process(ctx);
                 if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
-                if(ctx.node().c0().value().size()!=sizeof(Ptr)) {throw_error("can't dash_dash because the node does not have storage for a Ptr"); return;}
-                Ptr& p = ctx.node().getPtr(0);
-                p.sidx-=1;
+                uint32_t lt = ctx.node().left().value().type();
+                if(lt==int_id) {
+                    ctx.node().value(ctx.node().left().value());
+                    ctx.node().getInt()--;
+                } else if(lt==float_id) {
+                    ctx.node().value(ctx.node().left().value());
+                    ctx.node().getFloat()--;
+                } else if(is_ptr_alias(lt)) {
+                    Ptr& p = ctx.node().getPtr(0);
+                    if(is_mutable_ptr_alias(lt)) {
+                        Col& col = resolve_to_col(p);
+                        if(col.length()==0) {
+                            throw_error("Cannot decrement an empty mutable alias");
+                            return;
+                        }
+                        if(is_ptr_alias(col.tag)) {
+                            Ptr popped; 
+                            col.pop(&popped);
+                            if(is_owning(popped)) {
+                                recycle(popped);
+                            }
+                        } else {
+                            col.removeAt(col.length()-1);
+                        }
+                    } else {
+                        p.sidx-=1;
+                    }
+                }
             };
 
             r_handlers[amp_amp_id] = [this](Context& ctx){
                 standard_sub_process(ctx);
-                if(!is_live(ctx.node().value())) ctx.node().value(make_value(ctx.root(),bool_id));
+                if(!is_live(ctx.node().value())) ctx.node().value(make_root_value(ctx.node(),bool_id,1));
             };
             r_handlers[pipe_pipe_id] = r_handlers[amp_amp_id];
+            
             x_handlers[amp_amp_id] = [this](Context& ctx){
-                process_node(ctx, ctx.node().children()[0]);
-                bool left = *(bool*)ctx.node().children()[0].value().get();
+                uint32_t old_type = ctx.node().type();
+                process_child(ctx, 0);
+                if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
+                bool left = ctx.node().getBool(0);
                 if(!left) {
                     ctx.node().value().set((void*)&left);
                     return;
                 }
-                process_node(ctx, ctx.node().children()[1]);
-                bool result = *(bool*)ctx.node().children()[1].value().get();
+                process_child(ctx, 1);
+                if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
+                bool result = ctx.node().getBool(1);
                 ctx.node().value().set((void*)&result);
             };
             x_handlers[pipe_pipe_id] = [this](Context& ctx){
-                process_node(ctx, ctx.node().children()[0]);
-                bool left = *(bool*)ctx.node().children()[0].value().get();
+                uint32_t old_type = ctx.node().type();
+                process_child(ctx, 0);
+                CHECK_ERROR("Error processing left");
+                if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
+                bool left = ctx.node().getBool(0);
                 if(left) {
                     ctx.node().value().set((void*)&left);
                     return;
                 }
-                process_node(ctx, ctx.node().children()[1]);
-                bool result = *(bool*)ctx.node().children()[1].value().get();
+                process_child(ctx, 1);
+                CHECK_ERROR("Error processing right");
+                if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
+                bool result = ctx.node().getBool(1);
                 ctx.node().value().set((void*)&result);
             };
 
@@ -3695,7 +4069,7 @@ namespace Acorn {
             r_handlers[to_prefix_id(ptr_id)] = [this](Context& ctx){
                 if(is_live(ctx.value())) {
                     if(ctx.value().quals().length()>1) {
-                        int i = 0;
+                        uint32_t i = 0;
                         while(i<ctx.value().quals().length()) {
                             Node q = ctx.value().quals()[i];
                             if(q.type()==ptr_id&&i<ctx.value().quals().length()-1) {
@@ -3706,10 +4080,23 @@ namespace Acorn {
                             }
                             i++;
                         }
-                    } else {
-                        //It's just a normal Ptr
-                        // print(red("prefix_ptr_id::r_handler missing type it points to!"));
-                        // print(node_to_string(ctx.node()));
+                    }
+                }
+            };
+            r_handlers[to_prefix_id(collection_id)] = [this](Context& ctx){
+                if(is_live(ctx.value())) {
+                    if(ctx.value().quals().length()>1) {
+                        uint32_t i = 0;
+                        while(i<ctx.value().quals().length()) {
+                            Node q = ctx.value().quals()[i];
+                            if(q.type()==collection_id&&i<ctx.value().quals().length()-1) {
+                                Node left = ctx.value().quals()[i+1];
+                                ctx.value().sub_type(left.type());
+                                ctx.value().sub_size(size_of(left.type()));
+                                break;
+                            }
+                            i++;
+                        }
                     }
                 }
             };
@@ -3777,13 +4164,14 @@ namespace Acorn {
 
 
         void test_compiler() {
-            Node root = tokenize("Ptr int nums");
+            Node root = tokenize("static int i static = 5; print(i);");
                 //dump_unit(true);
-            print(navy("TOKENS:\n"),node_to_string(root,1,0,4));
+            uint32_t verbosity = (VRB_MODE_DEFAULT | VRB_QUAL_NODE_LONG) & ~VRB_QUAL_NODE_MUTE;
+            print(navy("TOKENS:\n"),node_to_string(root,1,0,verbosity));
             start_logged_stage(a_handlers);
             standard_direct_pass(root);
             end_logged_stage();
-            print(navy("ASSEMBLED:\n"),node_to_string(root,1,0,4));
+            print(navy("ASSEMBLED:\n"),node_to_string(root,1,0,verbosity));
             for(int i=0;i<root.children().length();i++) {
                 place_node_in_scope(root.children()[i],root);
             }
@@ -3795,11 +4183,11 @@ namespace Acorn {
             start_logged_stage(t_handlers);
             standard_resolving_pass(root);
             end_logged_stage();
-            print(navy("TYPED:\n"),node_to_string(root,1,0,4));
+            print(navy("TYPED:\n"),node_to_string(root,1,0,verbosity));
             start_logged_stage(r_handlers);
             standard_resolving_pass(root);
             end_logged_stage();
-            print(navy("RESOLVED:\n"),node_to_string(root,1,0,4));
+            print(navy("RESOLVED:\n"),node_to_string(root,1,0,verbosity));
             start_logged_stage(m_handlers);
             memory_backwards_pass(root);
             end_logged_stage();
@@ -3808,7 +4196,7 @@ namespace Acorn {
             standard_travel_pass(root);
             end_logged_stage();
             
-            print(navy("EXECUTED:\n"),node_to_string(root,1,0,1));
+            print(navy("EXECUTED:\n"),node_to_string(root,1,0,verbosity));
             dump_unit(true);
         }
     };

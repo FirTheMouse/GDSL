@@ -1,0 +1,35 @@
+ColColCol class = usubunits.add("savetest.gsu");
+ColCol users = class.add("Users");
+Object u1 = users.Object(
+    Name: "Joe",
+    Age: 42,
+).register("ONE");
+Object u2 = users.Object(
+    Name: "Janice",
+    Age: 40,
+).register("TWO");
+
+
+void do_tb(Object user) {
+    user.tb1 = "TX-senate";
+}
+
+do_tb(u1);
+do_tb(u2);
+do_tb(u1);
+if(true) {
+    u1.tb1;
+    u2.tb1;
+    DEBUG_ROOT_X;
+}
+
+if(false) {
+    u1.tb1 = "TX-Senate";
+    string current = "";
+    current = u1.tb1;
+    print(u1.tb1);
+    DEBUG_ROOT_X;
+}
+
+
+

@@ -150,11 +150,19 @@ namespace Acorn {
                     nodes << node;
                 }
             }
-            for(int i=0;i<node.children().length();i++) collect_stamps(node.children()[i],nodes,visited,sort);
-            for(int i=0;i<node.quals().length();i++) collect_stamps(node.quals()[i],nodes,visited,sort);
-            for(int i=0;i<node.scopes().length();i++) if(node.scopes()[i].owner()==node) collect_stamps(node.scopes()[i],nodes,visited,sort);
+            if(is_live(node.children_ptr())) {
+                for(uint32_t i=0;i<node.children().length();i++) collect_stamps(node.children()[i],nodes,visited,sort);
+            }
+            if(is_live(node.quals_ptr())) {
+                for(uint32_t i=0;i<node.quals().length();i++) collect_stamps(node.quals()[i],nodes,visited,sort);
+            }
+            if(is_live(node.scopes_ptr())) {
+                for(uint32_t i=0;i<node.scopes().length();i++) if(node.scopes()[i].owner()==node) collect_stamps(node.scopes()[i],nodes,visited,sort);
+            }
             if(is_live(node.value())) {
-                for(int i=0;i<node.value().quals().length();i++) collect_stamps(node.value().quals()[i],nodes,visited,sort);
+                if(is_live(node.value().quals_ptr())) {
+                    for(uint32_t i=0;i<node.value().quals().length();i++) collect_stamps(node.value().quals()[i],nodes,visited,sort);
+                }
             }
         }
 

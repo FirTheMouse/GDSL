@@ -817,7 +817,7 @@ namespace Acorn {
         void removeAtByValue(uint32_t target_index) {
             uint32_t pos = 0;
             bool found = false;
-            for(int i=0;i<capacity;i++) {
+            for(uint32_t i=0;i<capacity;i++) {
                 CCol& c = get(i);
                 if(c.storage) {
                     if(c.index==target_index) {found = true; pos = i;}
@@ -993,6 +993,19 @@ namespace Acorn {
                 return cells.get(key,key_size);
             }
         }
+        inline void* getOrPutData(const void* key, uint32_t key_size, uint32_t key_tag = 0) {
+            CCol* cell = cells.find_cell(key, key_size);
+            if(cell) {return sget(cell->index);}
+            else {
+                CCol c;
+                c.store(key,key_size,key_tag);
+                uint32_t idx = length();
+                c.index = idx;
+                cells.scan_for_slot(std::move(c));
+                push_default();
+                return sget(idx);
+            }
+        }
 
         uint32_t getidx(const void* key, uint32_t key_size) {
             CCol* c = cells.find_cell(key,key_size);
@@ -1039,6 +1052,14 @@ namespace Acorn {
         void removeAt(uint32_t index) {
             if(!cells.empty()) {cells.removeAtByValue(index);}
             TCol::removeAt(index);
+        }
+        void pop(void* out) {
+            if(!cells.empty()) {cells.removeAtByValue(length()-1);}
+            TCol::pop(out);
+        }
+        void* take(uint32_t index) {
+            if(!cells.empty()) {cells.removeAtByValue(index);}
+            return TCol::take(index)[0]; //<- CHECK THIS LATER!!! THIS WAS JUST A COPY PASTE
         }
 
         inline list<CCol*> allCells() {
@@ -1379,6 +1400,41 @@ namespace Acorn {
         // print(*(int*)unit[0][0][0]," : ",*(int*)unit[1][0][0]," : ",*(int*)unit[0][0][2]," : ",*(int*)unit[1][0][2]);
         // print(*(int*)unit[0][0].get("test_a")," : ",*(int*)unit[1][0].get("test_a"));
         // print(unit[1][0].label);
+    }
+
+
+
+    //Convinces for the C++ layer
+    template<typename K, typename V>
+    struct MapCol : Col {
+        static_assert(std::is_trivially_copyable_v<K> && std::is_trivially_copyable_v<V>);
+        MapCol() = delete;
+        MapCol(const MapCol&) = delete;
+        MapCol(MapCol&&) = delete;
+        MapCol& operator=(const MapCol&) = delete;
+        MapCol& operator=(MapCol&&) = delete;
+        V* find(K key) {
+            CCol* cell = cells.find_cell(&key, sizeof(K));
+            if(cell) {
+                return (V*)sget(cell->index);
+            } else {
+                return nullptr;
+            }
+        }
+        V& at(K key) {
+            V* v = find(key);
+            if(!v) {throw std::out_of_range("MapCol::at key not found");}
+            return *v;
+        }
+        V& operator[](K key) {return *(V*)getOrPutData(&key, sizeof(K));}
+        bool has(K key) {return find(key) != nullptr;}
+        V getOrDefault(K key, V def) {V* v = find(key); if(v) {return *v;} else {return def;}}
+    };
+    static_assert(sizeof(MapCol<uint32_t,int>) == sizeof(Col));
+
+    template<typename T>
+    static T& interpret_col_as(Col& c) {
+        return (T&)c;
     }
 }
 

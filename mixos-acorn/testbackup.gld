@@ -194,3 +194,55 @@ list_files_in_directory("emclasses/classes").do(file => {
     string classcode = file.substr(0,flen-4);
     write_file("emclasses/csvs/"+classcode+".csv",csv);
 });
+
+[:] USERNAME SEARCH
+
+
+ColColCol database = load_subunit("emclasses/data.gsu");
+
+Ptr allraces = database.Ledger.races;
+allraces.do(raceptr => {
+    ColCol race = raceptr;
+});
+
+int searched = 0;
+bool found_it = false;
+list_files_in_directory("emclasses/classes").do(file => {
+    ColColCol loaded = load_subunit("emclasses/classes/"+file);
+    Ptr sessions = loaded.Common.Sessions;
+    sessions.cells((username,userptr) => {
+        searched++;
+        if(username=="teabee") {
+            print(green("Found teabee in "),file);
+            found_it = true;
+        }
+    });
+});
+if(!found_it) {print(red("Username not found"));}
+print("Searched: ",searched);
+
+[:] BY COOKIE
+
+
+ColColCol database = load_subunit("emclasses/data.gsu");
+
+Ptr allraces = database.Ledger.races;
+allraces.do(raceptr => {
+    ColCol race = raceptr;
+});
+
+int searched = 0;
+bool found_it = false;
+list_files_in_directory("emclasses/classes").do(file => {
+    ColColCol loaded = load_subunit("emclasses/classes/"+file);
+    Ptr sessions = loaded.Common.Sessions;
+    sessions.cells((username,userptr) => {
+        searched++;
+        if(userptr.label=="7b54635b8705fe6a69d524caefa83234704929bada0a6f8c21f143dba2c21070") {
+            print(green("Found 7b54635b8705fe6a69d524caefa83234704929bada0a6f8c21f143dba2c21070 in "),file);
+            found_it = true;
+        }
+    });
+});
+if(!found_it) {print(red("Username not found"));}
+print("Searched: ",searched);

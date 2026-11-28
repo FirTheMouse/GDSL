@@ -39,7 +39,7 @@ namespace Acorn {
         Stage& i_handlers = reg_stage("interpreting");
         Stage& x_handlers = reg_stage("executing");
 
-        Stage& coerce_handlers = reg_stage("coercing"); 
+        Stage& recompiling_handlers = reg_stage("recompiling"); 
 
         //For my sanity
         string resolve_string_ticket(Node n) {
@@ -150,8 +150,8 @@ namespace Acorn {
 
         Value make_type_value(const std::string& f, size_t size = 0) {
             uint32_t id = reg_id(f);
-            uint32_t prefix_id = reg_id(f);
-            uint32_t suffix_id = reg_id(f);
+            uint32_t prefix_id = reg_id("prefix_"+f);
+            uint32_t suffix_id = reg_id("suffix_"+f);
             Value val = make_global_value();
             val.type(id); val.size(size);
             add_type_stamping_handler(val.type());
@@ -180,8 +180,8 @@ namespace Acorn {
 
         uint32_t register_qual_ids(const std::string& f) {
             uint32_t id = reg_id(f);
-            uint32_t prefix_id = reg_id(f);
-            uint32_t suffix_id = reg_id(f);
+            uint32_t prefix_id = reg_id("prefix_"+f);
+            uint32_t suffix_id = reg_id("suffix_"+f);
             return id;
         }
 
@@ -718,11 +718,11 @@ namespace Acorn {
 
         //Make this cleaner later, probably when I do the normalization update and get more equipment
         //Experiment with a version that doesn't copy *evrything*, this is the biggest performance problem  right now in TwigSnap
-        void deep_copy_node(Node n, Node o, map<uint32_t,Value>& value_alias_table, map<uint32_t,Node>& node_alias_table, g_ptr<Nodenet_Unit> n_unit = nullptr) {
+        void deep_copy_node(Node n, Node o, map<uint32_t,Value>& value_alias_table, map<uint32_t,Node>& node_alias_table, Nodenet_Unit* n_unit = nullptr) {
             UDCN(uspan->newline("Deep copying "+node_info(o));)
             UDCN(uspan->newline("Initial fields");)
             if(!n_unit) {
-                {std::lock_guard<std::mutex> lock(units_mutex); n_unit = as<Nodenet_Unit>(units[n.unit]);}
+                n_unit = dynamic_cast<Nodenet_Unit*>(retrive_unit(n.unit));
             }
             n.type(o.type());
             n.sub_type(o.sub_type());
@@ -893,6 +893,8 @@ namespace Acorn {
                 
                 ctx.node().quals() << copy_as_token(ctx.node());
                 ctx.node().x(-1.0f); ctx.node().y(-1.0f);
+
+                if(c=='[') {return;} //Because group is group it shouldn't do these things!
                 
                 if(children.length() == 2) {
                     Node type_term = children[0];
@@ -1661,9 +1663,11 @@ namespace Acorn {
                         }
                     };
                     x_handlers[to_prefix_id(node.value().type())] = [this](Context& ctx){
-                        if(is_live(ctx.value())&&is_first_type_qual(ctx)) {
-                            ctx.value().data_col().push_default();
-                            ctx.value().data_col().heterogenous = true;
+                        if(ctx.node().type()==var_decl_id) {
+                            if(is_live(ctx.value())&&is_first_type_qual(ctx)) {
+                                ctx.value().data_col().push_default();
+                                ctx.value().data_col().heterogenous = true;
+                            }
                         }
                     }; 
                     value_printers[node.value().type()] = [this](Context& ctx){
@@ -2397,11 +2401,18 @@ namespace Acorn {
                     lcol.element_size = rcol.element_size;
                     if(resize_allowed) {
                         lcol.resize(lcol.element_size*(old_len));
+                        memset(lcol.storage,0,lcol.size); //So we don't have a bunch of garbage
                     }
                 }
             }
             if(resize_allowed&&lcol.element_size>0) {while(lcol.length()<=lp.sidx) {lcol.push_default();}}
             return false;
+        }
+
+        map<uint32_t,bool> always_retypes_on_recursive_assign_lookup;
+        bool register_retypes_on_recursive_assign(uint32_t type) {
+            always_retypes_on_recursive_assign_lookup.put(type,true);
+            return true;
         }
 
         //Assignment is a direct copy over for POD types, including Ptrs
@@ -2424,6 +2435,7 @@ namespace Acorn {
             if(is_mutable_ptr_alias(rhs_tag)&&!is_immutable_ptr_alias(lhs_tag)) {
                 if(is_retyping) {
                     if(sync_cols(lp,rp)) {return;}
+                    lhs_tag = resolve_to_col(lp).tag;
                 } else {
                     if(!is_ptr_alias(lhs_tag)) {throw_error("A ",labels[rhs_tag]," can not be assigned into a ",labels[lhs_tag]," because a ",labels[lhs_tag]," is not a kind of Ptr"); return;}
                 }
@@ -2445,6 +2457,8 @@ namespace Acorn {
                     }
                     resolve_to_col(lp).set(lp.sidx,(void*)&ticket);
                 }
+                
+
 
                 Col& from = resolve_to_col(rsub);
                 Col& to = resolve_to_col(ticket);
@@ -2452,22 +2466,27 @@ namespace Acorn {
 
                 if(is_mutable_ptr_alias(to.tag)&&is_mutable_ptr_alias(from.tag)) {
                     if(is_retyping&&to.tag!=from.tag) {to.tag=from.tag;}
-                    while(to.length()>from.length()) {
-                        Ptr popped;
-                        to.pop(&popped);
-                        if(is_owning(popped)) {
-                            recycle(popped);
-                        }
-                    }   
                     while(from.length()>to.length()) {
                         to.push_default();
                     }
                     uint32_t from_len = from.length();
+
+                    uint32_t arg_lhs_tag = always_retypes_on_recursive_assign_lookup.getOrDefault(to.tag,false)?duck_id:0;
+
                     for(uint32_t i=0;i<from_len;i++) {
                         ticket.sidx = i; rsub.sidx = i;
-                        assign(ticket,rsub);
+                        assign(ticket,rsub,arg_lhs_tag);
                         CHECK_ERROR("Error on recursive assign for index ",i);
                     }
+
+                    Col& newto = resolve_to_col(ticket);
+                    while(newto.length()>from_len) {
+                        Ptr popped;
+                        newto.pop(&popped);
+                        if(is_owning(popped)) {
+                            recycle(popped);
+                        }
+                    }   
                 } else {
                     if(is_mutable_ptr_alias(to.tag)) {
                         while(to.length()>0) {
@@ -2489,10 +2508,10 @@ namespace Acorn {
                         for(uint32_t i=0;i<from.length();i++) {
                             coerce_data(from[i],to[i],from.tag,to.tag);
                             DEBUG_ONLY(if(ERROR_FLAG) {
-                                print(red("Failed to coerce data on iteration "),i,red(" from "),Ptr_as_string(rsub),red(" to "),Ptr_as_string(ticket));
-                                print("From: ");
+                                print(red("Failed to coerce data on iteration "),i);
+                                print("From ",Ptr_as_string(rsub),": ");
                                 print_column(resolve_to_col(rsub));
-                                print("To: ");
+                                print("To ",Ptr_as_string(ticket),": ");
                                 print_column(resolve_to_col(ticket));
                                 return;
                             })
@@ -2943,6 +2962,41 @@ namespace Acorn {
             Ptr p = cursor_get(ctx,2,false); bool v = is_live(p); ctx.node().value().set((void*)&v);
         },sizeof(bool),bool_id);
 
+        void tokenize_string_line(Context& ctx){
+            Ptr nameptr = ctx.node().name();
+            string name = nameptr;
+            std::string full = name.to_std();
+        
+            size_t nl = full.rfind('\n');
+            size_t start = (nl == std::string::npos) ? 0 : nl + 1;
+            std::string raw = full.substr(start);
+        
+            std::string out;
+            for(size_t i = 0; i < raw.size(); i++) {
+                if(raw[i] == '\\' && i + 1 < raw.size()) {
+                    char n = raw[++i];
+                    switch(n) {
+                        case 'n': out += '\n'; break;
+                        case 't': out += '\t'; break;
+                        case 'r': out += '\r'; break;
+                        default:  out += n;    break;
+                    }
+                } else out += raw[i];
+            }
+        
+            if(out != raw) {
+                name.col().clear();
+                name.push(full.substr(0, start) + out);
+            }
+        
+            if(!raw.empty()) {
+                float line_x = at_x - (float)raw.length();
+                Node t = make_node(ctx.root(), string_id, 0, raw, line_x, at_y, at_z);
+                t.mute(true);
+                ctx.node().quals() << t;
+            }
+        }
+
         bool math_resolve_sub_process(Context& ctx) {
             if(is_live(ctx.node().value())&&ctx.node().value().type()!=0) return true;  
             standard_sub_process(ctx);
@@ -3021,6 +3075,27 @@ namespace Acorn {
             return false;
         }
 
+        uint32_t watched_qual = add_qual("watched");
+        bool fire_watchers(Context& ctx, Node node) {
+            bool saved_flag = ctx.flag();
+            Node saved_qual = ctx.qual();
+            ctx.flag(false);
+            if(is_live(node.value())) {
+                int at = node.value().find_qual(watched_qual);
+                if(at!=-1)  {
+                    Node qual = node.value().quals().get(at);
+                    if(!qual.mute()) {
+                        ctx.qual(qual);
+                        standard_process(ctx,qual.type()+1);
+                    }
+                }
+            }
+            bool flag_result = ctx.flag();
+            ctx.flag(saved_flag);
+            ctx.qual(saved_qual);
+            return flag_result;
+        }
+
         void init() override {
             init_literals();
             init_tokenizer();
@@ -3048,6 +3123,7 @@ namespace Acorn {
 
             register_type("func",function_id,sizeof(Ptr));
             value_printers[function_id] = [this](Context& ctx){ctx.source(Ptr_as_string(*(Ptr*)ctx.value().get()));};
+            register_ptr_alias(function_id);
             register_type("duck",duck_id,0);
             value_printers[duck_id] = [this](Context& ctx){ctx.source()="QUACK!";};
             register_type("void",void_id,0);
@@ -3057,7 +3133,22 @@ namespace Acorn {
             value_printers[header_id] = [this](Context& ctx){ctx.source(Ptr_as_string(*(Ptr*)ctx.value().get()));};
 
             register_type("Collection",collection_id,sizeof(Ptr));
-            value_printers[collection_id] = [this](Context& ctx){ctx.source().col().clear(); ctx.source().push("["); Ptr ptr = *(Ptr*)ctx.value().get(); Col& col = resolve_to_col(ptr); for(uint32_t i=0;i<col.length();i++) {if(i>0) {ctx.source().push(", ");} ptr.sidx = i; ctx.source().push(value_as_string(ptr));} ctx.source().push("]");};
+            value_printers[collection_id] = [this](Context& ctx){
+                ctx.source().col().clear(); ctx.source().push("["); 
+                Ptr ptr = *(Ptr*)ctx.value().get(); Col& col = resolve_to_col(ptr); 
+                for(uint32_t i=0;i<col.length();i++) {
+                    if(i>0) {ctx.source().push(", ");}
+                    ptr.sidx = i; 
+                    if(is_live(ptr)) {
+                        std::string asstring = value_as_string(ptr);
+                        if(col.tag==string_id) {
+                            asstring = "\""+escape_string(asstring,false,{'"'})+"\"";
+                        }
+                        ctx.source().push(asstring);
+                    }
+                }
+                ctx.source().push("]");
+            };
 
 
             set_binding_powers(random_combo_id,8,9);
@@ -3150,28 +3241,14 @@ namespace Acorn {
 
             t_handlers[lambda_id] = [this](Context& ctx){
                 if(is_live(ctx.node().scope())) {
-                    ctx.node().value(make_value(ctx.root()));
-                    ctx.node().value().type(function_id); ctx.node().value().size(sizeof(Ptr));
+                    ctx.node().value(make_root_value(ctx.root()));
+                    ctx.node().value().retype(function_id,sizeof(Ptr));
                     Node scope = ctx.node().scope();
                     if(!is_live(scope.value())) {
                         scope.value(make_value(ctx.node().value())); 
                         scope.value().loc(0); //Set location for stack depth
                     }
                     place_node_in_scope(ctx.node().children().last(),scope);
-                } else {
-                    standard_sub_process(ctx);
-                }
-            };  
-            t_handlers[group_id] = [this](Context& ctx){
-                if(!ctx.node().scopes().empty()) {
-                    ctx.node().type(lambda_id);
-                    ctx.node().value(make_value(ctx.root()));
-                    ctx.node().value().type(function_id); ctx.node().value().size(sizeof(Ptr));
-                    Node scope = ctx.node().scopes()[0];
-                    if(!is_live(scope.value())) {
-                        scope.value(make_value(ctx.node().value())); 
-                        scope.value().loc(0); //Set location for stack depth
-                    }
                 } else {
                     standard_sub_process(ctx);
                 }
@@ -3197,13 +3274,16 @@ namespace Acorn {
             x_handlers[lambda_id] = [this](Context& ctx){
                 if(is_live(ctx.node().value())) {
                     Node& puppet =  (Node&)ctx.node().getPtr();
+                    CHECK_ERROR("Error while retriving puppet in lambda x handler, this lambda never had its storage allocated");
                     if(!ctx.node().children().empty()&&ctx.node().children()[0].type()==to_unary_id(amp_id)) {
                         puppet = ctx.node(); //For [&](){} type lambdas, instead of copying each time it just means direct refrence, like a statless template
                     } else {
                         if(!is_live(puppet)) {
                             puppet = instantiate_function(ctx.node(),ctx);
+                            CHECK_ERROR("Error during instantiate_function with a dead puppet in lambda x handler");
                             if(puppet.children().length()>0) {
                                 bind_args(ctx.node(),puppet);
+                                CHECK_ERROR("Error while binding arguments in lambda x handler");
                             }
                         } else {
                             standard_sub_process(ctx);
@@ -3300,6 +3380,10 @@ namespace Acorn {
                 uint32_t old_type = ctx.node().type();
                 standard_sub_process(ctx);
                 if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
+
+                if(fire_watchers(ctx,ctx.node().left())) {return;}
+                if(fire_watchers(ctx,ctx.node().right())) {return;}
+
                 CHECK_ERROR("Attempted to execute equals while another error was flagged");
                 assign(ctx.node().left(),ctx.node().right());
                 if(sync_child_value(ctx.node().left())) {
@@ -3432,42 +3516,16 @@ namespace Acorn {
                 if(c == '"') {
                     ctx.state(0);
                     Node closer = copy_as_token(ctx.node().quals()[0],at_x,at_y,at_z);
-
-                    std::string name = ctx.node().name().to_std();
-                    size_t last_nl = name.rfind('\n');
-                    size_t line_start = (last_nl == std::string::npos) ? 0 : last_nl + 1;
-                    std::string line_content = name.substr(line_start);
-                    if(!line_content.empty()) {
-                        float line_x = at_x - (float)line_content.length();
-                        Node line_token = make_node(ctx.root(), string_id, 0, line_content, line_x, at_y, at_z);
-                        line_token.mute(true);
-                        ctx.node().quals() << line_token;
-                    }
-
-
+                    tokenize_string_line(ctx);
                     ctx.node().quals() << closer;
                 } else if(c == '\\' && ctx.index()+1<ctx.source().length()) {
                     char next = ctx.source().at(ctx.index() + 1);
-                    switch(next) {
-                        case 'n':  ctx.node().name().push('\n'); break;
-                        case 't':  ctx.node().name().push('\t'); break;
-                        case 'r':  ctx.node().name().push('\r'); break;
-                        default:  at_x -= 1.0f; ctx.node().name().push(next); break;
-                    }
-                    at_x += 1.0f;
+                    ctx.node().name().push(c);
+                    ctx.node().name().push(next); 
+                    at_x+=1.0f;
                     ctx.index()++;
                 } else if(c == '\n') {
-                    std::string name = ctx.node().name().to_std();
-                    size_t last_nl = name.rfind('\n');
-                    size_t line_start = (last_nl == std::string::npos) ? 0 : last_nl + 1;
-                    std::string line_content = name.substr(line_start);
-                    if(!line_content.empty()) {
-                        float line_x = at_x - (float)line_content.length();
-                        Node line_token = make_node(ctx.root(), string_id, 0, line_content, line_x, at_y, at_z);
-                        line_token.mute(true);
-                        ctx.node().quals() << line_token;
-                    }
-                    
+                    tokenize_string_line(ctx);
                     ctx.node().name().push("\n");
                     at_y += 1.0f;
                     at_x = -1.0f;
@@ -3489,24 +3547,21 @@ namespace Acorn {
 
                 if(c == '\'') {
                     ctx.state(0);
-                    Node closer = copy_as_token(ctx.node().quals()[0]);
-                    closer.x(at_x); closer.y(at_y);
+                    Node closer = copy_as_token(ctx.node().quals()[0],at_x,at_y,at_z);
+                    tokenize_string_line(ctx);
                     ctx.node().quals() << closer;
                     if(ctx.node().name().length()==1) {
                         ctx.node().type(char_id);
                     }
                 } else if(c == '\\' && ctx.index()+1<ctx.source().length()) {
                     char next = ctx.source().at(ctx.index() + 1);
-                    switch(next) {
-                        case 'n':  ctx.node().name().push('\n'); break;
-                        case 't':  ctx.node().name().push('\t'); break;
-                        case 'r':  ctx.node().name().push('\r'); break;
-                        default: at_x -= 1.0f; ctx.node().name().push(next); break;
-                    }
-                    at_x += 1.0f;
+                    ctx.node().name().push(c);
+                    ctx.node().name().push(next); 
+                    at_x+=1.0f;
                     ctx.index()++;
                 } else if(c == '\n') {
-                    ctx.node().name().push('\n');
+                    tokenize_string_line(ctx);
+                    ctx.node().name().push("\n");
                     at_y += 1.0f;
                     at_x = -1.0f;
                 } else {
@@ -3525,24 +3580,21 @@ namespace Acorn {
 
                 if(c == '`') {
                     ctx.state(0);
-                    Node closer = copy_as_token(ctx.node().quals()[0]);
-                    closer.x(at_x); closer.y(at_y);
+                    Node closer = copy_as_token(ctx.node().quals()[0],at_x,at_y,at_z);
+                    tokenize_string_line(ctx);
                     ctx.node().quals() << closer;
                     if(ctx.node().name().length()==1) {
                         ctx.node().type(char_id);
                     }
                 } else if(c == '\\' && ctx.index()+1<ctx.source().length()) {
                     char next = ctx.source().at(ctx.index() + 1);
-                    switch(next) {
-                        case 'n':  ctx.node().name().push('\n'); break;
-                        case 't':  ctx.node().name().push('\t'); break;
-                        case 'r':  ctx.node().name().push('\r'); break;
-                        default: at_x -= 1.0f; ctx.node().name().push(next); break;
-                    }
-                    at_x += 1.0f;
+                    ctx.node().name().push(c);
+                    ctx.node().name().push(next); 
+                    at_x+=1.0f;
                     ctx.index()++;
                 } else if(c == '\n') {
-                    ctx.node().name().push('\n');
+                    tokenize_string_line(ctx);
+                    ctx.node().name().push("\n");
                     at_y += 1.0f;
                     at_x = -1.0f;
                 } else {
@@ -4148,6 +4200,28 @@ namespace Acorn {
                     throw_error("No way to handle value type ",labels[vtype],"!");
                 }
                 CHECK_ERROR("Failed to handle literal ",labels[vtype]," of name ",escape_string(name,true));
+            };
+
+            recompiling_handlers.default_function = [this](Context& ctx){
+                if(ctx.flag()) {
+                    standard_sub_process(ctx); //<- to allow special handlers to fire
+                } else {
+                    if(is_live(ctx.node().parent())) {
+                        process_node(ctx,ctx.node().parent());
+                    } else {
+                        //Trigger recompile
+                    }
+                }
+            };
+
+            recompiling_handlers.default_function = [this](Context& ctx){
+                if(is_live(ctx.node().parent())) {
+                    standard_sub_process(ctx);
+                    ctx.node().resolved(true);
+                    process_node(ctx,ctx.node().parent());
+                } else {
+                    //Trigger recompile
+                }
             };
 
 

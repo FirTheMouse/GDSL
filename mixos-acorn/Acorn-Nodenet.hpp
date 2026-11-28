@@ -240,18 +240,20 @@ namespace Acorn {
                 }
                 Ptr qualsptr = Acorn::get_ticket(*this,getOrPutPool(resolve_to_subunit(*this),"Quals"),sizeof(Ptr),ptr_id);
                 Col& new_quals = resolve_to_col(qualsptr);
+                DEBUG_ONLY(if(!is_live(o.quals_ptr())){throw_error("Trying to deep copy value ",Ptr_to_string(o,3)," which has a dead quals Ptr: check what it was made from"); return;})
                 Col& old_quals = o.quals_col();
                 new_quals.reserve(old_quals.size);
                 memcpy(new_quals.storage, old_quals.storage, old_quals.size);
                 new_quals.size = old_quals.size;
-                resolve_to_col(*this).qset(value_quals_offset,(void*)&qualsptr,sizeof(Ptr));
+                quals_ptr(qualsptr);
                 Ptr subvalsptr =  Acorn::get_ticket(*this,getOrPutPool(resolve_to_subunit(*this),"Sub Values"),sizeof(Ptr),ptr_id);
                 Col& new_subvals = resolve_to_col(subvalsptr);
+                DEBUG_ONLY(if(!is_live(o.sub_values_ptr())){throw_error("Trying to deep copy value ",Ptr_to_string(o,3)," which has a dead subvalues Ptr: check what it was made from"); return;})
                 Col& old_subvals = o.sub_values_col();
                 new_subvals.reserve(old_subvals.size);
                 memcpy(new_subvals.storage, old_subvals.storage, old_subvals.size);
                 new_subvals.size = old_subvals.size;
-                resolve_to_col(*this).qset(value_sub_values_offset,(void*)&subvalsptr,sizeof(Ptr));
+                sub_values_ptr(subvalsptr);
             }
         }
 
@@ -676,7 +678,27 @@ namespace Acorn {
             return rgb(num, (int)((r+m)*255), (int)((g+m)*255), (int)((b+m)*255));
         }
 
-
+        template<typename T>
+        Ptr acquire_unit(const std::string& label) {
+            uint32_t at = 0; bool found_at = false;
+            if(units.try_read_forever()) {
+                if(units.hasKey(label)) {
+                    at = units.getidx(label.data(),label.length());
+                    found_at = true;
+                }
+                units.unlock();
+            }
+            if(!found_at) {
+                T* unit = new T();
+                if(units.try_lock_forever()) {
+                    at = unit->uid;
+                    units.addcell(at,label.data(),label.length(),string_id);
+                    units.unlock();
+                }
+            }
+            Ptr p(at,0,0,0,0);
+            return p;
+        }
 
         inline void recycle(Ptr p) {
             if(!is_live(p)) return;
@@ -1742,6 +1764,34 @@ namespace Acorn {
             invoke_in(&stage,ctx);
         }
 
+        void node_source_extent(Node node, float& minX, float& minY, float& maxX, float& maxY, map<std::string,bool>& visited, int depth = 0) {
+            if(!is_live(node) || depth > 100) return;
+            std::string signature = capture_ptr(node);
+            if(visited.hasKey(signature)) {return;}
+            else {visited.put(signature,true);}
+            
+            if(node.x()>=0.0f) {
+                uint32_t width = node.name().length(); //v because strings contain their multi-line source in their quals
+                if(node.type()==literal_id&&is_live(node.value())&&node.value().type()==string_id) {width=0;}
+                minX = std::min(node.x(),minX);
+                maxX = std::max(node.x()+width,maxX);
+            }
+            if(node.y()>=0.0f) {
+                minY = std::min(node.y(),minY);
+                maxY = std::max(node.y(),maxY);
+            }
+
+            for(uint32_t i=0;i<node.quals().length();i++) {
+                node_source_extent(node.quals()[i],minX,minY,maxX,maxY,visited,depth+1);
+            }
+            for(uint32_t i=0;i<node.children().length();i++) {
+                node_source_extent(node.children()[i],minX,minY,maxX,maxY,visited,depth+1);
+            }
+            for(uint32_t i=0;i<node.scopes().length();i++) {
+                node_source_extent(node.scopes()[i],minX,minY,maxX,maxY,visited,depth+1);
+            }
+        }
+
         bool node_source_position(Node node, float& x, float& y, int depth = 0) {
             if(!is_live(node) || depth > 16) return false;
         
@@ -1820,7 +1870,33 @@ namespace Acorn {
 
             ERROR_FLAG = false; 
             if(should_print) {
-                print(enrich_error_msg(ctx,ERROR_MSG));
+                std::string new_error_msg = enrich_error_msg(ctx,ERROR_MSG);
+                print(new_error_msg);
+                
+                static const std::string errorpath = get_compiler_flag("--errorpath");
+                static std::atomic<int> error_count{0};
+                static const bool dir_ready = []{
+                    if(!errorpath.empty()) {
+                        std::error_code ec;
+                        std::filesystem::remove_all(errorpath, ec);
+                        std::filesystem::create_directories(errorpath, ec);
+                    }
+                    return true;
+                }();
+                if(!errorpath.empty()) {
+                    int n = ++error_count;
+                    std::string dir = errorpath + "/" + std::to_string(n) + "/";
+                    std::error_code ec;
+                    std::filesystem::create_directories(dir, ec);
+                
+                    float minX = FLT_MAX, minY = FLT_MAX, maxX = -1.0f, maxY = -1.0f;
+                    map<std::string,bool> visited;
+                    node_source_extent(ctx.node(), minX, minY, maxX, maxY, visited);
+                    if(maxX >= 0.0f && maxY >= 0.0f) {
+                        writeFile(dir+"pos.txt", std::to_string((int)minX)+","+std::to_string((int)minY)+" "+std::to_string((int)maxX)+","+std::to_string((int)maxY));
+                    }
+                    writeFile(dir+"msg.txt", new_error_msg);
+                }
             }
             UERRORS << ERROR_MSG;
             ERROR_MSG = "";

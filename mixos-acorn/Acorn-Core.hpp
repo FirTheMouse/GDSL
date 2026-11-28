@@ -217,8 +217,12 @@ namespace Acorn {
         return to_return;
     }
 
-    inline list<g_ptr<Unit>> units;
-    static inline std::mutex units_mutex;
+    inline Col units;
+    inline bool init_global_units() {units.element_size = sizeof(void*); units.unlock(); return true;}
+    inline bool done_init_global_units = init_global_units();
+
+    // inline list<g_ptr<Unit>> units;
+    // static inline std::mutex units_mutex;
 
     inline ColColCol& init_first_unit();
 
@@ -820,7 +824,16 @@ namespace Acorn {
     class Unit : public q_object {
         public:
         g_ptr<Log::Span> uspan = make<Log::Span>();
+        
         list<std::string> uargs;
+        std::string get_compiler_flag(const std::string& flag) {
+            for(std::string& a : uargs) {
+                if(a.find(flag) == 0) {
+                    return a.substr(flag.length()+1); //Everything after the prefix
+                }
+            }
+            return "";
+        }
 
         bool UERROR_FLAG = false;
         list<std::string> UERRORS;
@@ -833,9 +846,16 @@ namespace Acorn {
             uthread->run_raw(func);
         }
 
-        uint16_t derive_uid(bool init_layouts) {
-            uid = (uint16_t)units.length();
-
+        uint32_t derive_uid(bool init_layouts) {
+            if(units.try_lock_forever()) {
+                uid = units.length();
+                Unit* thisunit = this;
+                units.push((void*)&thisunit);
+                units.unlock();
+            } else {
+                print(red("UNIT FAILED TO INITLIZE"));
+                return 0;
+            }
             if(init_layouts) {
                 ColCol& h = global[handler_type_id];
                 for(int i = 0; i < h.length(); i++) {
@@ -885,10 +905,7 @@ namespace Acorn {
                     }
                 }
             }
-
-            std::lock_guard<std::mutex> lock(units_mutex);
-            units << this;
-            return (uint16_t)units.length()-1;
+            return uid;
         }
 
         Unit() : types(global), uid(derive_uid(true)) {
@@ -904,7 +921,7 @@ namespace Acorn {
             init();
         }
         Unit(const ColColCol& starter) : types(starter), uid(derive_uid(false)) {ColColCol* types_ptr = &types; subunits.push(&types_ptr); init();}
-        Unit(bool do_not_init) {
+        Unit(bool do_not_init) : uid(derive_uid(false)) {
             ColColCol* types_ptr = &types; subunits.push(&types_ptr); 
         }
 
@@ -917,14 +934,14 @@ namespace Acorn {
         map<std::string,uint32_t> labels_lookup;
         map<uint32_t,_layout> layouts;
         uint32_t next_id = 0;
-        uint16_t uid;
+        uint32_t uid;
 
         std::string unit_label = "";
 
         ColColCol types;
         PtrColColCol subunits;
         inline ColColCol* get_subunit(uint32_t idx) {return &subunits[idx];}
-        ColCol& operator[](uint16_t index) {return types[index];}
+        ColCol& operator[](uint32_t index) {return types[index];}
 
         // ColColCol setup_mailbox_subunit() {
         //     ColColCol mailbox;
@@ -1154,6 +1171,7 @@ namespace Acorn {
                 return std::string(1,*(char*)data);
             } else if(tag==string_id) {
                 Ptr ptr = *(Ptr*)data;
+                //return Ptr_to_string(ptr,3)+" | "+std::to_string((int)ptr.cachelevel);
                 if(ptr.pool>=resolve_to_subunit(ptr).length()||ptr.idx>=resolve_to_subunit(ptr)[ptr.pool].length()) {
                     return "STRING ERROR "+std::to_string(ptr.pool)+"|"+std::to_string(ptr.idx)+"|"+std::to_string(ptr.sidx);
                 }
@@ -2062,21 +2080,30 @@ namespace Acorn {
         }
     };
 
-    template<typename T>
-    inline g_ptr<T> make_unit() {
-        g_ptr<T> u = make<T>();
+    inline Unit* retrive_unit(uint32_t index) {
+        Unit* u = nullptr;
+        if(units.try_read_forever()) {
+            if(index < units.length() && !units.free.has(index)) {
+                u = *(Unit**)units[index];
+            }
+            units.unlock();
+        }
         return u;
     }
-
-    template<typename T>
-    inline g_ptr<T> make_unit(const ColColCol& starter) {
-        g_ptr<Unit> u = make<Unit>(starter);
+    inline Unit* retrive_unit(const std::string& label) {
+        Unit* u = nullptr;
+        if(units.try_read_forever()) {
+            if(units.hasKey(label)) {
+                u = *(Unit**)units.get(label);
+            }
+            units.unlock();
+        }
         return u;
     }
     
     inline PtrColColCol& resolve_to_unit(const Ptr& ptr) {
         switch(ptr.cachelevel) {
-            case 0: {std::lock_guard<std::mutex> lock(units_mutex); return (*units[ptr.unit]).subunits;}
+            case 0: return retrive_unit(ptr.unit)->subunits;
             case 4: return *(PtrColColCol*)ptr.cache;
             default: 
                 throw_error("Can not resolve Ptr ",Ptr_to_string(ptr)," to unit because it's cachelevel ",(uint32_t)ptr.cachelevel," is too low");
@@ -2109,8 +2136,7 @@ namespace Acorn {
             ticket.make_owning();
             return ticket;
         } else if(p.cachelevel==0) {
-            std::lock_guard<std::mutex> lock(units_mutex);
-            return (*units[p.unit]).get_ticket(type_id,size,tag);
+            return (*retrive_unit(p.unit)).get_ticket(type_id,size,tag);
         }
         return deadptr;
     }
@@ -2143,8 +2169,7 @@ namespace Acorn {
         if(p.cachelevel==3) {
             return size_of_from_subunit(*(ColColCol*)p.cache,tag);
         } else if(p.cachelevel==0) {
-            std::lock_guard<std::mutex> lock(units_mutex);
-            return size_of_from_subunit(units[p.unit]->types, tag);
+            return size_of_from_subunit((*retrive_unit(p.unit)).types, tag);
         } else {
             throw_error("global:size_of_from_unit Ptr cachelevel  "+std::to_string((int)p.cachelevel)+" is not valid for this operation");
             return 0;
@@ -2158,8 +2183,7 @@ namespace Acorn {
 
     
     inline ColColCol& init_first_unit() {
-        g_ptr<Unit> u = make<Unit>(false);
-        units << u;
+        Unit* u = new Unit(false);
         return *u->get_subunit(0);
     }
 }

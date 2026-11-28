@@ -27,11 +27,115 @@ namespace Acorn {
             output = result;
         },sizeof(Ptr),string_id);
 
-        
+        add_function("is_type_opperator",[this](Context& ctx){
+            standard_sub_process(ctx);
+            bool b = is_operator(ctx.node().getInt(0));
+            ctx.node().value().set((void*)&b);
+        },1,bool_id);
+        add_function("escape_value",[this](Context& ctx){
+            standard_sub_process(ctx);
+            Value val = ctx.node().c0().value();
+            ctx.node().value().set((void*)&val);
+        },sizeof(Ptr),value_id);
+
+        x_handlers[to_prefix_id(watched_qual)] = [this](Context& ctx){
+            if(ctx.node().type()==var_decl_id) {
+                if(is_live(ctx.qual().children())) {
+                    ctx.qual().children().clear();
+                }
+            } else {
+                if(is_live(ctx.qual().children())) {
+                    for(uint32_t i=0;i<ctx.qual().children().length();i++) {
+                        standard_travel_pass(ctx.qual().children()[i],ctx);
+                    }
+                }
+            }
+        };
+        add_function("add_watcher",[this](Context& ctx){
+            standard_sub_process(ctx);
+            if(!is_live(ctx.node().scope())) {
+                throw_error("workshop::add_watcher add_wacher requires a scope for its behaviour");
+                return;
+            }
+            int at = ctx.node().c0().value().find_qual(watched_qual);
+            Node q = deadptr;
+            if(at==-1)  {
+                q = make_empty_node(ctx.node());
+                q.type(watched_qual);
+                q.children_ptr(duplicate_col(ctx.node().children_ptr()));
+                ctx.node().c0().value().quals().push(q);
+            } else {
+                q = ctx.node().c0().value().quals().get(at);
+            }
+            Node myscope = ctx.node().scope();
+            myscope.make_weak();
+            q.children().push(myscope);
+        });
+        add_function("clear_watchers",[this](Context& ctx){
+            standard_sub_process(ctx);
+            int at = ctx.node().c0().value().find_qual(watched_qual);
+            if(at!=-1)  {
+                ctx.node().c0().value().quals().get(at).children().clear();
+            }
+        });
+        add_function("poke",[this](Context& ctx){
+            standard_sub_process(ctx);
+            fire_quals(ctx,ctx.node().children()[0].value());
+        });
+
+        add_function("make_weak",[this](Context& ctx){
+            standard_sub_process(ctx);
+            ctx.node().value().type(ctx.node().c0().value().type());
+            if(is_ptr_alias(ctx.node().value().type())) {
+                Ptr p = ctx.node().getPtr(0);
+                p.make_weak();
+                ctx.node().value().set((void*)&p);
+                sync_value(ctx);
+            } else {
+                throw_error("Can not weaken a type ",labels[ctx.node().value().type()]," that is not a Ptr");
+            }
+        },sizeof(Ptr),ptr_id);
+        add_function("make_owning",[this](Context& ctx){
+            standard_sub_process(ctx);
+            ctx.node().value().type(ctx.node().c0().value().type());
+            if(is_ptr_alias(ctx.node().value().type())) {
+                Ptr p = ctx.node().getPtr(0);
+                p.make_owning();
+                ctx.node().value().set((void*)&p);
+                sync_value(ctx);
+            } else {
+                throw_error("Can not make owning a type ",labels[ctx.node().value().type()]," that is not a Ptr");
+            }
+        },sizeof(Ptr),ptr_id);
+
+        value_printers[tobject_id] = [this](Context& ctx){
+            ctx.source().col().clear(); 
+            ctx.source().push("{"); 
+            Ptr ptr = *(Ptr*)ctx.value().get(); 
+            Col& col = resolve_to_col(ptr);
+            list<CCol*> allcells = col.allCells(); 
+            for(uint32_t i=0;i<allcells.length();i++) {
+                if(i>0) {ctx.source().push(", ");} 
+                ptr.sidx = allcells[i]->index; 
+                ctx.source().push("\""+escape_string(((QString&)*allcells[i]).to_std(),false,{'"'})+"\": ");
+                Ptr inner = *(Ptr*)resolve_ptr(ptr);
+                if(is_live(inner)) {
+                    std::string asstring = value_as_string(inner);
+                    if(resolve_to_col(inner).tag==string_id) {
+                        asstring = "\""+escape_string(asstring,false,{'"'})+"\"";
+                    }
+                    ctx.source().push(asstring);
+                }
+            } 
+            ctx.source().push("}");
+        };
+        add_function("escape_string_and_quote",[this](Context& ctx){
+            resolve_string_ticket(ctx.node()) = "\""+escape_string(children_to_string(ctx),false,{'"'})+"\"";
+        },sizeof(Ptr),string_id);
 
         add_function("run_in_new_unit",[this](Context& ctx){
             standard_sub_process(ctx);
-            g_ptr<Workshop_Unit> workshop = make_unit<Workshop_Unit>();
+            Workshop_Unit* workshop = new Workshop_Unit();
             workshop->uargs << uargs;
             std::string unitcode = ctx.node().getString(0).to_std();
             workshop->start_thread([workshop, unitcode]() mutable {
@@ -93,160 +197,6 @@ namespace Acorn {
             }
         },int_id);
 
-
-
-        add_function("SIM_flow_connection", [this](Context& ctx) {
-            standard_sub_process(ctx);
-        
-            Ptr connection = ctx.node().getPtr(0);
-        
-            Col& concol = resolve_to_col(connection);
-        
-            Ptr from = *(Ptr*)resolve_ptr(*(Ptr*)concol[0]);
-            Ptr to   = *(Ptr*)resolve_ptr(*(Ptr*)concol[1]);
-        
-            double diameter = *(float*)resolve_ptr(*(Ptr*)concol[2]);
-            double length   = *(float*)resolve_ptr(*(Ptr*)concol[3]);
-        
-            if(diameter<=0.0 || length<=0.0) return;
-        
-            auto kind_amount = [&](Ptr region, const std::string& kind) -> double {
-                Col& regcol = resolve_to_col(region);
-                double sum = 0.0;
-                Col& fluids = resolve_to_col(*(Ptr*)resolve_ptr(*(Ptr*)regcol.get(kind)));
-                for(uint32_t i=0;i<fluids.length();i++) {
-                    sum+=*(float*)fluids.sget(i);
-                }
-                return sum;
-            };
-        
-            auto pressure_at = [&](Ptr region, double liquid, double gas) -> double {
-                Col& regcol = resolve_to_col(region);
-                double volume = *(float*)resolve_ptr(*(Ptr*)regcol.get("Volume"));
-                double stiffness = *(float*)resolve_ptr(*(Ptr*)regcol.get("Stiffness"));
-        
-                double space = std::max(0.001, volume-liquid);
-                double gaspressure = gas/space;
-                double compression = std::max(0.0, liquid-volume)*stiffness;
-        
-                return gaspressure+compression;
-            };
-        
-            double fromfluid = kind_amount(from,"Fluid");
-            double fromgas = kind_amount(from,"Gas");
-            double tofluid = kind_amount(to,"Fluid");
-            double togas = kind_amount(to,"Gas");
-        
-            double pressure_difference = pressure_at(from, fromfluid, fromgas) - pressure_at(to, tofluid, togas);
-        
-            if(std::abs(pressure_difference)<1e-9) return;
-        
-            Ptr source = from;
-            Ptr target = to;
-        
-            if(pressure_difference<0.0) {
-                std::swap(source,target);
-                std::swap(fromfluid,tofluid);
-                std::swap(fromgas,togas);
-                pressure_difference = -pressure_difference;
-            }
-        
-            double diameter2 = diameter*diameter;
-            double conductance = diameter2*diameter2/length;
-            double proposed_flow = pressure_difference*conductance;
-        
-            double sourcevolume = *(float*)resolve_ptr(*(Ptr*)resolve_to_col(source).get("Volume"));
-            double gasvolume = fromgas>0.0
-                ? std::max(0.001, sourcevolume-fromfluid)
-                : 0.0;
-        
-            double mixturevolume = fromfluid+gasvolume;
-        
-            if(mixturevolume<=0.0) return;
-        
-            double maxfraction = std::min(1.0, proposed_flow/mixturevolume);
-        
-            auto remaining_difference = [&](double fraction) -> double {
-                double movedfluid = fromfluid*fraction;
-                double movedgas = fromgas*fraction;
-        
-                double sourcepressure = pressure_at(
-                    source,
-                    fromfluid-movedfluid,
-                    fromgas-movedgas
-                );
-        
-                double targetpressure = pressure_at(
-                    target,
-                    tofluid+movedfluid,
-                    togas+movedgas
-                );
-        
-                return sourcepressure-targetpressure;
-            };
-        
-            double fraction = maxfraction;
-        
-            // Fast path: the proposed transfer doesn't overshoot.
-            if(remaining_difference(maxfraction)<0.0) {
-                double low = 0.0;
-                double high = maxfraction;
-        
-                for(int i=0; i<20; ++i) {
-                    double middle = (low+high)*0.5;
-        
-                    if(remaining_difference(middle)>0.0) {
-                        low = middle;
-                    } else {
-                        high = middle;
-                    }
-                }
-        
-                fraction = low;
-            }
-        
-            if(fraction<=0.0) return;
-
-
-            auto transfer_fraction = [&](Ptr source_region,Ptr target_region,const std::string& category,double fraction) {
-                    Col& sourceobj = resolve_to_col(source_region);
-                    Col& targetobj = resolve_to_col(target_region);
-
-                    Col& src = resolve_to_col(*(Ptr*)resolve_ptr(*(Ptr*)sourceobj.get(category)));
-                    Col& dst = resolve_to_col(*(Ptr*)resolve_ptr(*(Ptr*)targetobj.get(category)));
-
-                    auto cells = src.allCells();
-
-                    for(uint32_t i=0; i<cells.length(); i++) {
-                        CCol* cell = cells[i];
-
-                        std::string kind = ((QString&)*cell).to_std();
-
-                        float& quantity = *(float*)src.sget(cell->index);
-
-                        float transferred = (float)(quantity*fraction);
-
-                        if(transferred<=0.0f) continue;
-
-                        quantity -= transferred;
-
-                        if(dst.hasKey(kind.data(),kind.size())) {
-                            float& target_quantity = *(float*)dst.get(kind);
-                            target_quantity += transferred;
-                        } else {
-                            dst.qput(
-                                &transferred,
-                                kind.data(),
-                                kind.size(),
-                                string_id
-                            );
-                        }
-                    }
-                };
-        
-            transfer_fraction(source,target,"Fluid",fraction);
-            transfer_fraction(source,target,"Gas",fraction);
-        });
 
         x_handlers[make_tokenized_keyword("repeat")] = [this](Context& ctx) {
             standard_sub_process(ctx);
@@ -354,6 +304,70 @@ namespace Acorn {
             end_logged_stage();
             active_stage = old_stage;
         });
+        add_function("compile_and_run_in",[this](Context& ctx){
+            standard_sub_process(ctx);
+            Workshop_Unit* compiler = dynamic_cast<Workshop_Unit*>(retrive_unit(ctx.node().getPtr(1).unit));
+            Stage* old_stage = compiler->active_stage;
+            std::string source = ctx.node().getString(0).to_std();
+            float old_at_x = compiler->at_x; float old_at_y = compiler->at_y; float old_at_z = compiler->at_z;
+            compiler->at_x = 0.0f; compiler->at_y = 0.0f; compiler->last_z++; compiler->at_z = compiler->last_z;
+            Node root = compiler->process(source);
+            root.z(compiler->at_z);
+            compiler->at_x = old_at_x; compiler->at_y = old_at_y; compiler->at_z = old_at_z;
+            compiler->compile(root);
+            compiler->start_logged_stage(x_handlers);
+            compiler->standard_travel_pass(root);
+            compiler->end_logged_stage();
+            compiler->active_stage = old_stage;
+        });
+        add_function("compile_in",[this](Context& ctx){
+            standard_sub_process(ctx);
+            Workshop_Unit* compiler = dynamic_cast<Workshop_Unit*>(retrive_unit(ctx.node().getPtr(1).unit));
+            Stage* old_stage = compiler->active_stage;
+            std::string source = ctx.node().getString(0).to_std();
+            float old_at_x = compiler->at_x; float old_at_y = compiler->at_y; float old_at_z = compiler->at_z;
+            compiler->at_x = 0.0f; compiler->at_y = 0.0f; compiler->last_z++; compiler->at_z = compiler->last_z;
+            Node root = compiler->process(source);
+            root.z(compiler->at_z);
+            compiler->at_x = old_at_x; compiler->at_y = old_at_y; compiler->at_z = old_at_z;
+            compiler->compile(root);
+            compiler->active_stage = old_stage;
+            ctx.node().value().set(&root);
+        },sizeof(Ptr),node_id);
+        add_function("acquire_unit",[this](Context& ctx){
+            standard_sub_process(ctx);
+            std::string label = ctx.node().getString(0).to_std();
+            Ptr p = acquire_unit<Workshop_Unit>(label);
+            ctx.node().value().set((void*)&p);
+        },sizeof(Ptr),subunit_id);
+        add_function("label_of_type_in",[this](Context& ctx){
+            standard_sub_process(ctx);
+            std::string fallback = "UNDEFINED";
+            resolve_string_ticket(ctx.node()) = retrive_unit(ctx.node().getPtr(1).unit)->labels.getOrDefault(ctx.node().getInt(0),fallback);
+        },sizeof(Ptr),string_id);
+
+
+        x_handlers[in_id] = [this](Context& ctx){
+            Node this_node = ctx.node();
+            uint32_t target_type = ctx.node().in_scope().owner().sub_type();
+            std::string stage_name = ctx.node().children()[0].name().to_std();
+            Workshop_Unit* compiler = dynamic_cast<Workshop_Unit*>(retrive_unit(ctx.root().unit));
+            if(!compiler->stages.hasKey(stage_name)) {
+                print(red("in_id:x_handler unknown stage "+stage_name));
+                return;
+            }
+            g_ptr<Stage> stage = compiler->stages.get(stage_name);
+            (*stage)[target_type] = [compiler,this_node](Context& ctx) mutable {
+                g_ptr<Stage> old_stage = compiler->active_stage;
+
+                compiler->start_stage(compiler->x_handlers);
+                compiler->standard_travel_pass(this_node.scopes()[0],ctx);
+                compiler->start_stage(old_stage);
+                
+            };
+            Node target_scope = this_node.scopes()[0];
+            compiler->types[handler_type_id][target_type].put(stage_name,(void*)&target_scope);
+        };
 
         add_function("tokenize_and_assemble",[this](Context& ctx){
             Stage* old_stage = active_stage;
@@ -416,7 +430,7 @@ namespace Acorn {
 
         add_function("free_subunit",[this](Context& ctx){
             standard_sub_process(ctx);
-            g_ptr<Workshop_Unit> unit = as<Workshop_Unit>(units[ctx.node().getPtr(0).unit]);
+            Workshop_Unit* unit = dynamic_cast<Workshop_Unit*>(retrive_unit(ctx.node().getPtr(0).unit));
             ColColCol& subunit = resolve_to_subunit(ctx.node().getPtr(0));
             subunit.gen++;
             unit->subunits.free.push(unit->indexof_subunit(subunit.storage)); //<- Make a proper method later

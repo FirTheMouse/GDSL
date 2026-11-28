@@ -206,6 +206,122 @@ inline std::string add_commas(int num) {
         
         return  rgb(str,r,g,b);
     }
+
+
+    inline std::string ansi_to_html(const std::string& input) {
+        static const char* names[8] = {"black","red","green","yellow","blue","magenta","cyan","white"};
+        struct Color {
+            int kind = 0;   // 0 = default, 1 = named (idx 0-15), 2 = rgb
+            int idx = 0;
+            int src = -1;   // 256-colour index this rgb came from, or -1
+            int r = 0, g = 0, b = 0;
+            bool operator==(const Color& o) const {
+                return kind==o.kind && idx==o.idx && src==o.src && r==o.r && g==o.g && b==o.b;
+            }
+        };
+        struct Style {
+            Color fg, bg;
+            bool bold = false, italic = false, underline = false;
+            bool plain() const { return fg.kind==0 && bg.kind==0 && !bold && !italic && !underline; }
+        };
+
+        auto set_256 = [](Color& c, int n) {
+            if(n < 0 || n > 255) return;
+            if(n < 16) { c.kind = 1; c.idx = n; return; }
+            c.kind = 2; c.src = n;
+            if(n < 232) {
+                static const int lv[6] = {0,95,135,175,215,255};
+                n -= 16;
+                c.r = lv[n/36]; c.g = lv[(n/6)%6]; c.b = lv[n%6];
+            } else {
+                int v = 8 + 10*(n-232);
+                c.r = c.g = c.b = v;
+            }
+        };
+        auto named_class = [&](const Color& c, bool bg) {
+            std::string s = bg ? "ER_bg_" : "ER_";
+            if(c.idx < 8) return s + names[c.idx];
+            return s + "bright_" + names[c.idx-8];
+        };
+
+        std::string out, run;
+        Style style;
+
+        auto flush = [&]() {
+            if(run.empty()) return;
+            std::string text = html_escape_string(run);
+            run.clear();
+            if(style.plain()) { out += text; return; }
+            std::string cls, css;
+            auto addcls = [&](const std::string& c) { if(!cls.empty()) cls += " "; cls += c; };
+            if(style.bold) addcls("ER_bold");
+            if(style.italic) addcls("ER_italic");
+            if(style.underline) addcls("ER_underline");
+            if(style.fg.kind == 1) addcls(named_class(style.fg,false));
+            else if(style.fg.kind == 2) {
+                if(style.fg.src >= 0) addcls("ER_c"+std::to_string(style.fg.src));
+                css += "color:rgb("+std::to_string(style.fg.r)+","+std::to_string(style.fg.g)+","+std::to_string(style.fg.b)+");";
+            }
+            if(style.bg.kind == 1) addcls(named_class(style.bg,true));
+            else if(style.bg.kind == 2) {
+                if(style.bg.src >= 0) addcls("ER_bgc"+std::to_string(style.bg.src));
+                css += "background:rgb("+std::to_string(style.bg.r)+","+std::to_string(style.bg.g)+","+std::to_string(style.bg.b)+");";
+            }
+            out += "<span";
+            if(!cls.empty()) out += " class='"+cls+"'";
+            if(!css.empty()) out += " style='"+css+"'";
+            out += ">"+text+"</span>";
+        };
+
+        for(size_t i = 0; i < input.size(); i++) {
+            char c = input[i];
+            if(c != '\033') { run += c; continue; }
+            if(i+1 >= input.size() || input[i+1] != '[') continue; // lone ESC: drop it
+
+            size_t j = i+2;
+            std::vector<int> params;
+            int cur = -1;
+            while(j < input.size() && (unsigned char)input[j] >= 0x20 && (unsigned char)input[j] < 0x40) {
+                char d = input[j];
+                if(d == ';') { params.push_back(cur<0 ? 0 : cur); cur = -1; }
+                else if(d >= '0' && d <= '9') { if(cur < 100000) cur = (cur<0 ? 0 : cur)*10 + (d-'0'); }
+                j++;
+            }
+            if(j >= input.size()) break; // unterminated sequence at end
+            params.push_back(cur<0 ? 0 : cur);
+            unsigned char fin = input[j];
+            if(fin < 0x40 || fin > 0x7E) { i = j-1; continue; } // malformed, resume at the offending byte
+            i = j;
+            if(fin != 'm') continue; // not a colour/style code, ignore
+
+            flush();
+            for(size_t k = 0; k < params.size(); k++) {
+                int p = params[k];
+                if(p == 0) style = Style();
+                else if(p == 1) style.bold = true;
+                else if(p == 3) style.italic = true;
+                else if(p == 4) style.underline = true;
+                else if(p == 22) style.bold = false;
+                else if(p == 23) style.italic = false;
+                else if(p == 24) style.underline = false;
+                else if(p >= 30 && p <= 37) { style.fg.kind = 1; style.fg.idx = p-30; }
+                else if(p == 39) style.fg = Color();
+                else if(p >= 40 && p <= 47) { style.bg.kind = 1; style.bg.idx = p-40; }
+                else if(p == 49) style.bg = Color();
+                else if(p >= 90 && p <= 97) { style.fg.kind = 1; style.fg.idx = p-90+8; }
+                else if(p >= 100 && p <= 107) { style.bg.kind = 1; style.bg.idx = p-100+8; }
+                else if(p == 38 || p == 48) {
+                    Color& target = (p == 38) ? style.fg : style.bg;
+                    if(k+2 < params.size() && params[k+1] == 5) { set_256(target, params[k+2]); k += 2; }
+                    else if(k+4 < params.size() && params[k+1] == 2) {
+                        target.kind = 2; target.src = -1; target.r = params[k+2]; target.g = params[k+3]; target.b = params[k+4]; k += 4;
+                    }
+                }
+            }
+        }
+        flush();
+        return out;
+    }
   
 namespace sgen {
     struct namebase {

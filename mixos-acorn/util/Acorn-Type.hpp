@@ -1244,6 +1244,23 @@ namespace Acorn {
         // }
     };
 
+    struct PtrPtrColColCol : Col {
+        PtrPtrColColCol() {specialization = Spec::PTR_COL; element_size = sizeof(void*);}
+        PtrColColCol& get(uint32_t idx) {return **(PtrColColCol**)Col::sget(idx);}
+        inline PtrColColCol& operator[](uint32_t index) {return get(index);}
+        PtrColColCol* add() {
+            PtrColColCol* c = new PtrColColCol();
+            push((void*)&c);
+            c->specialization = Spec::COL; c->element_size = sizeof(Col); 
+            return c;
+        }
+        uint32_t add_idx() {
+            PtrColColCol* col = add();
+            CHECK_ERROR_VAL(0,"Error while adding, no index can be returned");
+            return length()-1; //<- indexof is the more general case, but can't be used in the Ptr case.
+        }
+    };
+
     inline static void write_qcol(std::ostream& out, QCol& col, bool include_data) {
         write_raw<uint32_t>(out, col.size);
         if(include_data) {

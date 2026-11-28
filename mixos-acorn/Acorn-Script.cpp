@@ -157,6 +157,9 @@ namespace Acorn {
         uint32_t old_type = ctx.node().type();
         standard_sub_process(ctx);
         if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
+
+        if(fire_watchers(ctx,ctx.node().left())) {return;}
+
         Ptr ptr = ctx.node().getPtr(0);
         CHECK_ERROR("Invalid Ptr for "+labels[id]+" get");
         Col& col = resolve_YAPA_ptr(ptr,YAPA_level);
@@ -264,6 +267,7 @@ namespace Acorn {
         else if(YAPA_level==2) get_value = make_global_value(ptr_id,sizeof(Ptr));
         else if(YAPA_level==3) get_value = make_global_value(colcol_id,sizeof(Ptr));     
         else if(YAPA_level==4) get_value = make_global_value(colcolcol_id,sizeof(Ptr));  
+        else if(YAPA_level==5) get_value = make_global_value(subunit_id,sizeof(Ptr));  
 
        
 

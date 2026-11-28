@@ -116,6 +116,7 @@ namespace Acorn {
                 case 2: return (Col&)resolve_to_pool(ptr);
                 case 3: return (Col&)resolve_to_subunit(ptr);
                 case 4: return (Col&)resolve_to_unit(ptr);
+                case 5: return (Col&)units;
                 default: return col1_ref;
             }   
         }
@@ -152,7 +153,10 @@ namespace Acorn {
 
         uint32_t ribbon_id = make_YAPA_type("Ribbon",1,true);
         uint32_t object_id = make_YAPA_type("Object",1,true);
-        uint32_t tobject_id = make_YAPA_type("TObject",1,true); bool made_group_mutable = register_mutable_ptr_alias(tobject_id);
+        uint32_t tobject_id = make_YAPA_type("TObject",1,true); bool made_group_mutable = register_mutable_ptr_alias(tobject_id); bool made_tobject_retyping = register_retypes_on_recursive_assign(tobject_id);
+        uint32_t record_id = make_YAPA_type("Record",1,true); bool made_record_mutable = register_mutable_ptr_alias(record_id);
+
+        uint32_t unit_id = make_YAPA_type("Unit",5,false);
 
         uint32_t init_adjacency_type();
         uint32_t adjacency_id = init_adjacency_type();
@@ -198,6 +202,9 @@ namespace Acorn {
         uint32_t usubunits_id = add_function("usubunits",[this](Context& ctx){
             Ptr p((uint32_t)uid,0,0,0,0); ctx.node().value().set((void*)&p);
         },sizeof(Ptr),subunit_id);
+        uint32_t uunits_id = add_function("uunits",[this](Context& ctx){
+            Ptr p((uint32_t)0,0,0,0,0); ctx.node().value().set((void*)&p);
+        },sizeof(Ptr),unit_id);
         // uint32_t create_pool_id = add_function("create_pool",[this](Context& ctx){
         //     Ptr p(uid,(uint32_t)types.length(),0,0);
         //     ColCol new_pool; types.push(new_pool);
@@ -832,7 +839,8 @@ namespace Acorn {
 
         uint32_t make_unit_id = add_function("make_unit",[this](Context& ctx){
             standard_sub_process(ctx);
-            uint32_t unitid = (uint32_t)make_unit<Unit>()->uid;
+            Unit* unit = new Unit();
+            uint32_t unitid = unit->uid;
             ctx.node().value().set((void*)&unitid);
         },4,int_id);
 
@@ -1418,25 +1426,6 @@ namespace Acorn {
                     mark_and_skip(ctx);
                 }
             });
-
-            add_function("experimental_cast_to",[this](Context& ctx){
-                standard_sub_process(ctx);
-                ctx.left(ctx.node().c0());
-                ctx.node(ctx.node().c1());
-                Stage* old_stage = active_stage;
-                start_stage(coerce_handlers);
-                standard_process(ctx,ctx.node().value().type());
-                start_stage(old_stage);
-                CHECK_ERROR("experimental_cast_to falied");
-                // int type = ctx.node().getInt(0);
-                // ctx.node().value().size(ctx.node().c1().value().size());
-                // ctx.node().value().type(type);
-                // ctx.node().value().data_ptr(ctx.node().c1().value().data_ptr());
-                // if(resolve_overload(ctx.root())) {
-                //     mark_and_skip(ctx);
-                // }
-            });
-            
 
             a_handlers[make_tokenized_keyword("register")] = [this](Context& ctx){
                 ctx.node().quals() << turn_into_token(ctx.result().take(ctx.index()+1));
@@ -2381,7 +2370,7 @@ namespace Acorn {
             };
             r_handlers[for_id] = [this](Context& ctx) {
                 standard_sub_process(ctx);
-                ctx.node().scopes()[0].value(make_value(ctx.root()));
+                ctx.node().scopes()[0].value(make_root_value(ctx.root()));
             };
             x_handlers[for_id] = [this](Context& ctx) {
                 process_node(ctx, ctx.node().children()[0]);

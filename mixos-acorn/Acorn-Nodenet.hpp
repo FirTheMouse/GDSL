@@ -1895,7 +1895,8 @@ namespace Acorn {
                     if(maxX >= 0.0f && maxY >= 0.0f) {
                         writeFile(dir+"pos.txt", std::to_string((int)minX)+","+std::to_string((int)minY)+" "+std::to_string((int)maxX)+","+std::to_string((int)maxY));
                     }
-                    writeFile(dir+"msg.txt", new_error_msg);
+                    writeFile(dir+"msg.txt", ERROR_MSG);
+                    writeFile(dir+"enriched.txt", new_error_msg);
                 }
             }
             UERRORS << ERROR_MSG;

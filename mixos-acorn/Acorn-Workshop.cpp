@@ -441,5 +441,14 @@ namespace Acorn {
             standard_sub_process(ctx);
             resolve_string_ticket(ctx.node()) = strip_ansi(ctx.node().getString(0).to_std());
         },sizeof(Ptr),string_id);
+
+        add_function("escape_ats",[this](Context& ctx){
+            standard_sub_process(ctx);
+            resolve_string_ticket(ctx.node()) = at_escape_string(ctx.node().getString(0).to_std());
+        },sizeof(Ptr),string_id);
+        add_function("unescape_ats",[this](Context& ctx){
+            standard_sub_process(ctx);
+            resolve_string_ticket(ctx.node()) = at_unescape_string(ctx.node().getString(0).to_std());
+        },sizeof(Ptr),string_id);
     }
 }

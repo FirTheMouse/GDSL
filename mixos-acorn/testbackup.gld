@@ -246,3 +246,58 @@ list_files_in_directory("emclasses/classes").do(file => {
 });
 if(!found_it) {print(red("Username not found"));}
 print("Searched: ",searched);
+
+[:] COMPARE TESTING
+
+print(`"wub"==="x" (false): `,"wub"==="x");
+    print(`"wub"==="wb" (false): `,"wub"==="wb");
+    print(`"wub"==="wu" (true): `,"wub"==="wu");
+    print(`"wub"==="ub" (true): `,"wub"==="ub");
+    print(`"wub"==="bu" (false): `,"wub"==="bu");
+    print(`"wub"==="wubb" (false): `,"wub"==="wubb");
+    print(`"wub"==='u' (true): `,"wub"==='u');
+    print(`"wub"==='b' (true): `,"wub"==='b');
+    print(`"wub"==='x' (false): `,"wub"==='x');
+    print(`"wub"=="wu" (false): `,"wub"=="wu");
+    print(`"wub"=="wux" (false): `,"wub"=="wux");
+
+    print(`"wwub"==="wub" (true): `,"wwub"==="wub");
+    print(`"aaab"==="aab" (true): `,"aaab"==="aab");
+    print(`"abab"==="bab" (true): `,"abab"==="bab");
+    print(`"aaaa"==="aaab" (false): `,"aaaa"==="aaab");
+
+    print(`""=="" (true): `,""=="");
+    print(`""==="" (true): `,""==="");
+    print(`""==="w" (false): `,""==="w");
+    print(`"w"=="" (false): `,"w"=="");
+    print(`"w"==="" (false, assuming no empty section match): `,"w"==="");
+
+    print(`'w'=="w" (true): `,'w'=="w");
+    print(`'w'=="wub" (false): `,'w'=="wub");
+    print(`"w"=='x' (false): `,"w"=='x');
+
+    print(`[1,2,3]==[1,2,3] (true): `,[1,2,3]==[1,2,3]);
+    print(`[1,2,3]==[1,2] (false): `,[1,2,3]==[1,2]);
+    print(`[1,2,3]===2 (true): `,[1,2,3]===2);
+    print(`[1,2,3]===4 (false): `,[1,2,3]===4);
+    print(`[1,2,3]==1 (false): `,[1,2,3]==1);
+    print(`[1,2,3]===[2,3] (true): `,[1,2,3]===[2,3]);
+    print(`[1,2,3]===[1,3] (false): `,[1,2,3]===[1,3]);
+    print(`[1,2,3]===[1,2,3,4] (false): `,[1,2,3]===[1,2,3,4]);
+
+    print(`[[1,2],[3,4]]===[[3,4]] (true): `,[[1,2],[3,4]]===[[3,4]]);
+    print(`[[1,2],[3,4]]===[3,4] (true): `,[[1,2],[3,4]]===[3,4]);
+    print(`[[1,2],[3,4]]===[2,3] (false): `,[[1,2],[3,4]]===[2,3]);
+    print(`[[1,2],[3,4]]==[[1,2],[3,4]] (true): `,[[1,2],[3,4]]==[[1,2],[3,4]]);
+    print(`[[1,2],[3,4]]==[[1,2],[3,5]] (false): `,[[1,2],[3,4]]==[[1,2],[3,5]]);
+
+    print(`["abc","def"]==="def" (true): `,["abc","def"]==="def");
+    print(`["abc","def"]==="de" (false): `,["abc","def"]==="de");
+    print(`["abc","def","ghi"]===["def","ghi"] (true): `,["abc","def","ghi"]===["def","ghi"]);
+    print(`["abc","def","ghi"]===["abc","ghi"] (false): `,["abc","def","ghi"]===["abc","ghi"]);
+
+    print(`[[1,2],[3,4]]===[[3,4]] (true): `,[[1,2],[3,4]]===[[3,4]]);
+    print(`[[1,2],[3,4]]===[[1,2]] (true): `,[[1,2],[3,4]]===[[1,2]]);
+    print(`[[1,2],[3,4]]===[[5,6]] (false): `,[[1,2],[3,4]]===[[5,6]]);
+    print(`[[1,2],[3,4],[5,6]]===[[3,4],[5,6]] (true): `,[[1,2],[3,4],[5,6]]===[[3,4],[5,6]]);
+    print(`[[1,2],[3,4],[5,6]]===[[1,2],[5,6]] (false): `,[[1,2],[3,4],[5,6]]===[[1,2],[5,6]]);

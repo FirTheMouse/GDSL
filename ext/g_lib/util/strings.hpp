@@ -140,6 +140,30 @@ inline std::string add_commas(int num) {
                 else if(content.compare(i, 6, "&apos;") == 0) {out += '\'';i += 5;}
                 else if(content.compare(i, 6, "&quot;") == 0) {out += '"';i += 5;}
                 else if(content.compare(i, 6, "&nbsp;") == 0) {out += ' ';i += 5;}
+                else if(content.compare(i, 4, "&at;") == 0) {out += '@'; i += 3;}
+                else {out += '&';}
+            }
+            else {out += content[i];}
+        }
+        return out;
+    }
+
+    inline std::string at_escape_string(const std::string& content) {
+        std::string escaped;
+        int space_count = 0;
+        for(char c : content) {
+            switch(c) {
+                case '@': escaped += "&at;"; break;
+                default: escaped += c; break;
+            }
+        }
+        return escaped;
+    }
+    inline std::string at_unescape_string(const std::string& content) {
+        std::string out;
+        for(size_t i = 0; i < content.size(); i++) {
+            if(content[i] == '&') {
+                if(content.compare(i, 4, "&at;") == 0) {out += '@'; i += 3;}
                 else {out += '&';}
             }
             else {out += content[i];}

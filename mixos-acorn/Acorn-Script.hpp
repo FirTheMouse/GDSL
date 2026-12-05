@@ -1095,67 +1095,67 @@ namespace Acorn {
             register_type("list",ptr_id,sizeof(Ptr));
             x_handlers[init_property_id] = [this](Context& ctx){standard_sub_process(ctx);};
 
-            overload_type(string_id,list<std::string>{".'substr'(any)", ".'substr'(any,any)"},"STRING_SUBSTR",make_global_value(string_id,sizeof(Ptr),0,char_id,1),[this](Context& ctx){
-                standard_sub_process(ctx);
-                string output = resolve_string_ticket(ctx.node());
-                string str = ctx.node().getString(0);
-                CHECK_ERROR("Bad args in string_substr");
-                int from = ctx.node().right().getInt(0);
-                int to = str.length()-from;
-                if(ctx.node().right().children().length()>1) {
-                    to = ctx.node().right().getInt(1);
-                }
-                output.col().clear();
-                for(int i=from;i<from+to;i++) {
-                    output.push(str.at(i));
-                }
-            });
-            overload_type(string_id,list<std::string>{".'slice'(any,any)", ".'slice'(any,any,any)", ".'slice'(any,any,any,any)"},"STRING_SLICE",make_global_value(string_id,sizeof(Ptr),0,char_id,1),[this](Context& ctx){
-                standard_sub_process(ctx);
-                Node left = ctx.node().children()[0];
-                Node right = ctx.node().children()[1];
-                CHECK_ERROR("Bad args in string_slice");
-                if(!is_live(ctx.node().value().data_ptr())||!is_live(*(Ptr*)ctx.node().value().get())) {
-                    Ptr ticket = get_ticket(data_store_id,1,char_id);
-                    ctx.node().value().set((void*)&ticket);
-                }
-                string target(*(Ptr*)ctx.node().value().get());
-                Ptr ptr = *(Ptr*)left.value().get();
-                int from = 0;
-                int to = 0; //Add some deffensive checking here later
-                if(right.children()[0].value().type()==string_id) {
-                    string refstr(*(Ptr*)right.children()[0].value().get());
-                    string fromstr(ptr);
-                    from = fromstr.find(refstr,0,*(int*)right.children()[1].value().get())+1;
-                    to = fromstr.find(refstr,0,*(int*)right.children()[2].value().get());
-                } else {
-                    from = *(int*)right.children()[0].value().get();
-                    to = *(int*)right.children()[1].value().get();
-                }
-                target.col().clear();
-                for(int i=from;i<to;i++) {
-                    target.push(*(char*)resolve_to_col(ptr)[i]);
-                }
-            });
-            overload_type(string_id,list<std::string>{".'find'(any)", ".'find'(any,any)", ".'find'(any,any,any)"},"STRING_FIND",make_global_value(int_id,4),[this](Context& ctx){
-                standard_sub_process(ctx);
-                Node left = ctx.node().children()[0];
-                Node right = ctx.node().children()[1];
-                Ptr ptr = ctx.node().getPtr(0);
-                CHECK_ERROR("Bad args in string_find");
-                Col& tcol = resolve_to_col(ptr);
-                string refstr(*(Ptr*)right.children()[0].value().get());
-                int start_at = 0;
-                if(right.children().length()>1) {
-                    start_at = *(int*)right.children()[1].value().get();
-                }
-                int nth_of = 1;
-                if(right.children().length()>2) {
-                    nth_of = *(int*)right.children()[2].value().get();
-                }
-                int found_id = string(ptr).find(refstr,start_at,nth_of);
-                ctx.node().value().set((void*)&found_id);
-            });
+            // overload_type(string_id,list<std::string>{".'substr'(any)", ".'substr'(any,any)"},"STRING_SUBSTR",make_global_value(string_id,sizeof(Ptr),0,char_id,1),[this](Context& ctx){
+            //     standard_sub_process(ctx);
+            //     string output = resolve_string_ticket(ctx.node());
+            //     string str = ctx.node().getString(0);
+            //     CHECK_ERROR("Bad args in string_substr");
+            //     int from = ctx.node().right().getInt(0);
+            //     int to = str.length()-from;
+            //     if(ctx.node().right().children().length()>1) {
+            //         to = ctx.node().right().getInt(1);
+            //     }
+            //     output.col().clear();
+            //     for(int i=from;i<from+to;i++) {
+            //         output.push(str.at(i));
+            //     }
+            // });
+            // overload_type(string_id,list<std::string>{".'slice'(any,any)", ".'slice'(any,any,any)", ".'slice'(any,any,any,any)"},"STRING_SLICE",make_global_value(string_id,sizeof(Ptr),0,char_id,1),[this](Context& ctx){
+            //     standard_sub_process(ctx);
+            //     Node left = ctx.node().children()[0];
+            //     Node right = ctx.node().children()[1];
+            //     CHECK_ERROR("Bad args in string_slice");
+            //     if(!is_live(ctx.node().value().data_ptr())||!is_live(*(Ptr*)ctx.node().value().get())) {
+            //         Ptr ticket = get_ticket(data_store_id,1,char_id);
+            //         ctx.node().value().set((void*)&ticket);
+            //     }
+            //     string target(*(Ptr*)ctx.node().value().get());
+            //     Ptr ptr = *(Ptr*)left.value().get();
+            //     int from = 0;
+            //     int to = 0; //Add some deffensive checking here later
+            //     if(right.children()[0].value().type()==string_id) {
+            //         string refstr(*(Ptr*)right.children()[0].value().get());
+            //         string fromstr(ptr);
+            //         from = fromstr.find(refstr,0,*(int*)right.children()[1].value().get())+1;
+            //         to = fromstr.find(refstr,0,*(int*)right.children()[2].value().get());
+            //     } else {
+            //         from = *(int*)right.children()[0].value().get();
+            //         to = *(int*)right.children()[1].value().get();
+            //     }
+            //     target.col().clear();
+            //     for(int i=from;i<to;i++) {
+            //         target.push(*(char*)resolve_to_col(ptr)[i]);
+            //     }
+            // });
+            // overload_type(string_id,list<std::string>{".'find'(any)", ".'find'(any,any)", ".'find'(any,any,any)"},"STRING_FIND",make_global_value(int_id,4),[this](Context& ctx){
+            //     standard_sub_process(ctx);
+            //     Node left = ctx.node().children()[0];
+            //     Node right = ctx.node().children()[1];
+            //     Ptr ptr = ctx.node().getPtr(0);
+            //     CHECK_ERROR("Bad args in string_find");
+            //     Col& tcol = resolve_to_col(ptr);
+            //     string refstr(*(Ptr*)right.children()[0].value().get());
+            //     int start_at = 0;
+            //     if(right.children().length()>1) {
+            //         start_at = *(int*)right.children()[1].value().get();
+            //     }
+            //     int nth_of = 1;
+            //     if(right.children().length()>2) {
+            //         nth_of = *(int*)right.children()[2].value().get();
+            //     }
+            //     int found_id = string(ptr).find(refstr,start_at,nth_of);
+            //     ctx.node().value().set((void*)&found_id);
+            // });
 
             overload_type(string_id,"|*^+int",reg_id("THRONGLIZE"),make_global_value(ptr_id,sizeof(Ptr),0,int_id,4));
 
@@ -2754,11 +2754,11 @@ namespace Acorn {
                                 }
                                 CHECK_ERROR("Failed to clear in ",labels[id]," init lower");
                                 Ptr push_to = deadptr;
-                                if(is_YAPA_indirect.get(lower_id)) {
-                                    push_to = resolve_ticket(right,sizeof(Ptr),ptr_id,in);
-                                } else {
+                                // if(is_YAPA_indirect.get(lower_id)) { //<- [CHECK] older code that may have been  important but is breaking for TObjects
+                                //     push_to = resolve_ticket(right,sizeof(Ptr),ptr_id,in);
+                                // } else {
                                     push_to = resolve_ticket(right,sizeof(Ptr),lower_id,in); //<- at this point it's just add so not really a point to this
-                                }
+                                // }
                                 CHECK_ERROR("Failed to get push to in ",labels[id]," init lower");
                                 YAPA_init(push_to,ctx.node().right(),is_YAPA_indirect.get(lower_id));
                                 CHECK_ERROR("Failed to init in ",labels[id]," init lower");

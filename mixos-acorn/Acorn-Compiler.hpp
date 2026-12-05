@@ -1093,6 +1093,7 @@ namespace Acorn {
         uint32_t rangle_rangle_id = add_binding_token_combo("RANGLE_RANGLE",8,9,'>','>');
 
         uint32_t equals_equals_id =  add_binding_token_combo("EQUALS_EQUALS",4,5,'=','=');
+        uint32_t equals_equals_equals_id =  add_binding_token_combo("EQUALS_EQUALS_EQUALS",4,5,'=','=','=');
         uint32_t bang_equals_id =  add_binding_token_combo("BANG_EQUALS",4,5,'!','=');
         uint32_t langle_equals_id =  add_binding_token_combo("LANGLE_EQUALS",4,5,'<','=');
         uint32_t rangle_equals_id =  add_binding_token_combo("RANGLE_EQUALS",4,5,'>','=');
@@ -2382,30 +2383,56 @@ namespace Acorn {
             return is_ptr_alias(type)&&!is_mutable_ptr_alias(type);
         }
 
-        bool sync_cols(Ptr lp, Ptr rp, bool resize_allowed = true) {
+
+        bool resize_col(Ptr lp, uint32_t target_len) {
+            if(!is_live(lp)) return false;
+            Col& lcol = resolve_to_col(lp);
+            uint32_t esize = lcol.element_size;
+            if(esize>0) {
+                if(lcol.length()<target_len) {lcol.QCol::push_default(esize*(target_len-lcol.length()));}
+                if(lcol.length()>target_len){
+                    QCol range = lcol.take_range(target_len,lcol.length());
+                    if(is_mutable_ptr_alias(lcol.tag)) {
+                        uint32_t rangelen = range.size/esize;
+                        for(uint32_t i=0;i<rangelen;i++){
+                            Ptr p = *(Ptr*)range.qget(i*esize);
+                            if(is_owning(p)) {
+                                recycle(p);
+                            }
+                        }
+                    }
+                }
+            }
+            return false;
+        }
+        bool sync_cols(Ptr lp, Ptr rp, bool resize_allowed = true, bool ignore_lhs_on_stack = false) {
             if(!is_live(lp)) return false;
             if(!is_live(rp)) return false;
             Col& lcol = resolve_to_col(lp);
             Col& rcol = resolve_to_col(rp);
-            bool lhs_on_stack = resolve_to_pool(lp).tag==stackpool_id;
-            if(lcol.tag!=rcol.tag) {
-                DEBUG_ONLY(if(lhs_on_stack&&lp.sidx>1) {print(yellow("WARNING: changing the tag of a stack variable during recursion"));});
-                lcol.tag=rcol.tag;
-            }
+            bool lhs_on_stack = false;
+            if(!ignore_lhs_on_stack) {lhs_on_stack = resolve_to_pool(lp).tag==stackpool_id;}
             if(lcol.element_size!=rcol.element_size) {
                 if(lhs_on_stack&&lp.sidx>1) {
                     throw_error("Attempted to resize a stack variable during recursion");
                     return true;
-                } else {
-                    uint32_t old_len = lcol.length();
-                    lcol.element_size = rcol.element_size;
-                    if(resize_allowed) {
-                        lcol.resize(lcol.element_size*(old_len));
-                        memset(lcol.storage,0,lcol.size); //So we don't have a bunch of garbage
-                    }
+                }
+                uint32_t old_len = lcol.length();
+                resize_col(lp,0);
+                lcol.element_size = rcol.element_size;
+                if(resize_allowed) {
+                    resize_col(lp,old_len);
                 }
             }
-            if(resize_allowed&&lcol.element_size>0) {while(lcol.length()<=lp.sidx) {lcol.push_default();}}
+            if(lcol.tag!=rcol.tag) {
+                DEBUG_ONLY(if(lhs_on_stack&&lp.sidx>1) {print(yellow("WARNING: changing the tag of a stack variable during recursion"));});
+                lcol.tag=rcol.tag;
+            }
+            uint32_t esize = lcol.element_size;
+            if(resize_allowed&&esize>0) {
+                uint32_t target_len = lp.sidx+1;
+                if(lcol.length()<target_len) {lcol.QCol::push_default(esize*(target_len-lcol.length()));}
+            }
             return false;
         }
 
@@ -2466,10 +2493,10 @@ namespace Acorn {
 
                 if(is_mutable_ptr_alias(to.tag)&&is_mutable_ptr_alias(from.tag)) {
                     if(is_retyping&&to.tag!=from.tag) {to.tag=from.tag;}
-                    while(from.length()>to.length()) {
-                        to.push_default();
-                    }
                     uint32_t from_len = from.length();
+                    if(to.length()<from_len) {
+                        resize_col(ticket,from_len);
+                    }
 
                     uint32_t arg_lhs_tag = always_retypes_on_recursive_assign_lookup.getOrDefault(to.tag,false)?duck_id:0;
 
@@ -2479,32 +2506,31 @@ namespace Acorn {
                         CHECK_ERROR("Error on recursive assign for index ",i);
                     }
 
-                    Col& newto = resolve_to_col(ticket);
-                    while(newto.length()>from_len) {
-                        Ptr popped;
-                        newto.pop(&popped);
-                        if(is_owning(popped)) {
-                            recycle(popped);
-                        }
-                    }   
+                    resize_col(ticket,from_len);
                 } else {
+
+                    // if(is_mutable_ptr_alias(to.tag)) {
+                    //     while(to.length()>0) {
+                    //         Ptr popped;
+                    //         to.pop(&popped);
+                    //         if(is_owning(popped)) {
+                    //             recycle(popped);
+                    //         }
+                    //     }   
+                    // } else {
+                    //     to.erase();
+                    // }
                     if(is_mutable_ptr_alias(to.tag)) {
-                        while(to.length()>0) {
-                            Ptr popped;
-                            to.pop(&popped);
-                            if(is_owning(popped)) {
-                                recycle(popped);
-                            }
-                        }   
-                    } else {
-                        to.erase();
+                        resize_col(ticket,0);
                     }
                     if(is_retyping) {
                         if(sync_cols(ticket,rsub,false)) {return;}
-                        to.resize(from.size);
+                        resize_col(ticket,from.length());
+                        // to.resize(from.size);
                         memcpy(to.storage,from.storage,from.size);
                     } else {
-                        to.QCol::push_default(from.size);
+                        resize_col(ticket,from.length());
+                        // to.QCol::push_default(from.size);
                         for(uint32_t i=0;i<from.length();i++) {
                             coerce_data(from[i],to[i],from.tag,to.tag);
                             DEBUG_ONLY(if(ERROR_FLAG) {
@@ -2558,6 +2584,29 @@ namespace Acorn {
             }
         }
 
+        void assign_range(Ptr lp, Ptr rp, uint32_t from, uint32_t to) {
+            DEBUG_ONLY(if(from>to){throw_error("Invalid range ",from," to ",to," for assign range"); return;})
+            Col& col = resolve_to_col(rp);
+            uint32_t count = to-from;
+            uint32_t esize = col.element_size;
+            uint32_t tag = col.tag;        
+            DEBUG_ONLY(if(to>col.length()){throw_error("Ending point ",to," out of bounds for assign range on col of length ",col.length()); return;})
+            if(sync_cols(lp,rp,false)) return;
+            resize_col(lp,count);
+            if(is_mutable_ptr_alias(tag)) {
+                for(uint32_t i=from;i<to;i++) {
+                    rp.sidx = i;
+                    lp.sidx = i-from;
+                    assign(lp,rp);
+                    CHECK_ERROR("Error during assign_range at index ",i);
+                }
+            } else if(count>0) {
+                Col& output = resolve_to_col(lp);
+                Col& input = resolve_to_col(rp);
+                memcpy(output.storage,&input.storage[from*esize],count*esize);
+            }
+        }
+
 
         bool compare_data(void* from, void* to, uint32_t from_type, uint32_t to_type) {
             DEBUG_ONLY(if(ERROR_FLAG) {return false;})
@@ -2579,7 +2628,7 @@ namespace Acorn {
             }
             return false;
         }
-        bool compare(Ptr lp, Ptr rp, uint32_t lhs_tag = 0, uint32_t rhs_tag = 0) {
+        bool compare(Ptr lp, Ptr rp, uint32_t lhs_tag = 0, uint32_t rhs_tag = 0, uint32_t* section_index = nullptr, uint32_t start_at = 0, uint32_t nth_of = 0, uint32_t* section_width = nullptr) {
             if(resolve_to_col(rp).empty()) return false; //No data to compare
             if(!is_live(lp)) return false; //Normally caused by something being delcared but never used, and thus missed by the m pass
             DEBUG_ONLY(if(!is_live(rp)) {throw_error("right term of compare is invalid"); return false;})
@@ -2587,13 +2636,39 @@ namespace Acorn {
             DEBUG_ONLY(if(!lcol.heterogenous&&lcol.length()>0&&lp.sidx>=lcol.length()) {throw_error("left term of compare is out of bounds"); return false;});
             Col& rcol = resolve_to_col(rp); if(rhs_tag==0) {rhs_tag=rcol.tag;} DEBUG_ONLY(if(rp.gen!=rcol.gen){throw_error("right term of compare is stale"); return false;}); DEBUG_ONLY(if(!rcol.heterogenous&&rp.sidx>=rcol.length()) {throw_error("right term of compare is out of bounds"); return false;});
 
+
+            if(is_ptr_alias(lhs_tag)) {
+                Ptr lsub = *(Ptr*)resolve_ptr(lp);
+                Col& lsubcol = resolve_to_col(lsub);
+                if(lsubcol.tag==rhs_tag) {
+                    if(section_index) {
+                        uint32_t len = lsubcol.length();
+                        uint32_t remaining = nth_of;
+                        for(uint32_t i=start_at;i<len;i++) {
+                            lsub.sidx = i;
+                            if(compare(lsub,rp,0,rhs_tag)) {
+                                if(remaining==0) {
+                                    *section_index = i;
+                                    if(section_width) {*section_width = 1;}
+                                    return true;
+                                }
+                                remaining--;
+                            }
+                        }
+                    } else if(lsubcol.length()==1) {
+                        return compare(lsub,rp,0,rhs_tag);
+                        //return compare_data(resolve_ptr(lsub),resolve_ptr(rp),lsubcol.tag,rhs_tag);
+                    }
+                }
+            }   
+
             if(is_ptr_alias(rhs_tag)&&is_ptr_alias(lhs_tag)) {
                 Ptr lsub = *(Ptr*)resolve_ptr(lp);
                 Ptr rsub = *(Ptr*)resolve_ptr(rp);
                 if(is_mutable_ptr_alias(rhs_tag)&&is_mutable_ptr_alias(lhs_tag)) {
                     Col& rsubcol = resolve_to_col(rsub);
                     Col& lsubcol = resolve_to_col(lsub);
-                    if(lsubcol.length()==rsubcol.length()) {
+                    if(lsubcol.length()==rsubcol.length()&&start_at==0&&nth_of==0) {
                         for(uint32_t i=0;i<rsubcol.length();i++) {
                             lsub.sidx = i;
                             rsub.sidx = i;
@@ -2601,6 +2676,32 @@ namespace Acorn {
                                 return false;
                             }
                         }
+                        if(section_index) {*section_index = 0;}
+                        if(section_width) {*section_width = rsubcol.length();}
+                    } else if(section_index&&rsubcol.length()<lsubcol.length()) {
+                        uint32_t llen = lsubcol.length();
+                        uint32_t rlen = rsubcol.length();
+                        if(rlen==0) return false;
+                        for(uint32_t i=start_at;i<=llen-rlen;i++) {
+                            bool section_matches = true;
+                            for(uint32_t s=0;s<rlen;s++) {
+                                lsub.sidx = i+s;
+                                rsub.sidx = s;
+                                if(!compare(lsub,rsub)) {
+                                    section_matches = false;
+                                    break;
+                                }
+                            }
+                            if(section_matches) {
+                                if(nth_of==0) {
+                                    *section_index = i;
+                                    if(section_width) {*section_width = rlen;}
+                                    return true;
+                                }
+                                nth_of--;
+                            }
+                        }
+                        return false;
                     } else {
                         return false;
                     }
@@ -2611,6 +2712,15 @@ namespace Acorn {
                 return compare_data(resolve_ptr(lp),resolve_ptr(rp),lhs_tag,rhs_tag);
             }
             return true;
+        }
+
+        uint32_t find(Ptr lp, Ptr rp, uint32_t start_at = 0, uint32_t nth_of = 0, uint32_t* section_width = nullptr){
+            if(!is_live(lp)) {throw_error("Can not find when left pointer is dead"); return UINT32_MAX;}
+            if(!is_live(rp)) {throw_error("Can not find when right pointer is dead"); return UINT32_MAX;}
+            uint32_t found_at = 0;
+            bool found = compare(lp,rp,0,0,&found_at,start_at,nth_of,section_width);
+            CHECK_ERROR_VAL(UINT32_MAX,"Failure during compare in find");
+            return found ? found_at : UINT32_MAX;
         }
 
 
@@ -3613,6 +3723,22 @@ namespace Acorn {
                 bool b = compare(ctx.node().left().value().data_ptr(),ctx.node().right().value().data_ptr(),ctx.node().left().value().type(),ctx.node().right().value().type());
                 ctx.node().value().set((void*)&b);
             };
+
+            r_handlers[equals_equals_equals_id] = [this](Context& ctx){
+                standard_sub_process(ctx);
+                resolve_overload(ctx);
+                if(!is_live(ctx.node().value())) ctx.node().value(make_root_value(ctx.node(),bool_id,1));
+            };
+            x_handlers[equals_equals_equals_id] = [this](Context& ctx){
+                uint32_t old_type = ctx.node().type();
+                standard_sub_process(ctx);
+                if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
+                uint32_t found_at = 0;
+                bool b = compare(ctx.node().left().value().data_ptr(),ctx.node().right().value().data_ptr(),ctx.node().left().value().type(),ctx.node().right().value().type(),&found_at);
+                ctx.node().value().set((void*)&b);
+            };
+
+
             r_handlers[bang_equals_id] = [this](Context& ctx){
                 standard_sub_process(ctx);
                 resolve_overload(ctx);

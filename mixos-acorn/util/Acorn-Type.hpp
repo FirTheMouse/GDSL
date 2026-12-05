@@ -367,10 +367,20 @@ namespace Acorn {
         }
         void insert(uint32_t index, const void* element, uint32_t width) {
             uint32_t byte_pos = index * width;
+            DEBUG_ONLY(if(byte_pos > size) {throw_error("QCol::insert index ",index," out of bounds for size ",size);return;})
             uint32_t new_size = size + width;
             if(new_size >= capacity) reserve(new_size * 2);
             memmove(&storage[byte_pos + width], &storage[byte_pos], size - byte_pos);
             memcpy(&storage[byte_pos], element, width);
+            size = new_size;
+        }
+        void insert_default(uint32_t index, uint32_t width) {
+            uint32_t byte_pos = index * width;
+            DEBUG_ONLY(if(byte_pos > size) {throw_error("QCol::insert_default index ",index," out of bounds for size ",size);return;})
+            uint32_t new_size = size + width;
+            if(new_size >= capacity) reserve(new_size * 2);
+            memmove(&storage[byte_pos + width], &storage[byte_pos], size - byte_pos);
+            memset(&storage[byte_pos], 0, width);
             size = new_size;
         }
         inline void* qget(uint32_t offset) const {
@@ -472,7 +482,7 @@ namespace Acorn {
         inline bool empty() {return size==0;}
         void resize(uint32_t new_size) {
             uint8_t* newPtr = new uint8_t[new_size];
-            if(storage) memcpy(newPtr, storage, size);
+            if(storage) {memcpy(newPtr, storage, std::min(size,new_size));}
             delete[] storage;
             storage = newPtr;
             size = new_size;
@@ -599,16 +609,20 @@ namespace Acorn {
 
         inline uint32_t length() const {if(element_size==0||size==0) {return 0;} else {return size / element_size;}}
         void push(const void* element) {
+            DEBUG_ONLY(
             if(specialization==Spec::COL) {
                 throw_error("TCol::push called on a COL specialization, use add() instead");
                 return;
-            }
+            })
             QCol::push(element,element_size);
         }
         void operator<<(const void* element) {push(element);}
         void push_default() {QCol::push_default(element_size);}
         void insert(uint32_t index, const void* element) {
             QCol::insert(index, element, element_size);
+        }
+        void insert_default(uint32_t index) {
+            QCol::insert_default(index, element_size);
         }
         
         inline void* sget(uint32_t index) const {
@@ -814,6 +828,20 @@ namespace Acorn {
             else {throw_error("Key of size ",key_size," not found"); return get(0);}
         }
 
+        void removeAtByIndex(uint32_t from_index, uint32_t to_index) {
+            if(from_index>=to_index||size==0) return;
+            uint32_t count = to_index-from_index;
+            for(uint32_t i=0;i<capacity;) {
+                CCol& c = get(i);
+                if(c.storage&&c.index>=from_index&&c.index<to_index) {removeAt(i);}
+                else {i++;}
+            }
+            for(uint32_t i=0;i<capacity;i++) {
+                CCol& c = get(i);
+                if(c.storage&&c.index>=to_index) {c.index-=count;}
+            }
+        }
+
         void removeAtByValue(uint32_t target_index) {
             uint32_t pos = 0;
             bool found = false;
@@ -838,6 +866,9 @@ namespace Acorn {
                 pos = next_pos;
             }
         }
+        void removeAtByIndex(uint32_t index) {
+            removeAtByValue(index);
+        }
 
         void removeAt(uint32_t pos) {
             uint32_t traversed = 0;
@@ -853,6 +884,23 @@ namespace Acorn {
                 pos = next_pos;
             }
             throw_error("QCellCol corrupted: removeAt traversed the entirety of capacity, meaning either capacity was corrupted or all cells were somehow set");
+        }
+
+        void shift_indices_forward(uint32_t index) {
+            for(uint32_t i = 0;i<capacity;i++) {
+                CCol& c = get(i);
+                if(c.storage && c.index >= index) {
+                    c.index++;
+                }
+            }
+        }
+        void shift_indices_backward(uint32_t index) {
+            for(uint32_t i = 0; i<capacity;i++) {
+                CCol& c = get(i);
+                if(c.storage && c.index>index) {
+                    c.index--;
+                }
+            }
         }
 
         list<CCol*> cells() {
@@ -1049,6 +1097,21 @@ namespace Acorn {
         void* get(Ptr p) {return get((void*)&p, sizeof(Ptr));}
         bool hasKey(Ptr p) {return hasKey((void*)&p, sizeof(Ptr));}
 
+        void insert_default(uint32_t index) {
+            TCol::insert_default(index);
+            CHECK_ERROR("Col::insert_default failed");
+            if(!cells.empty()) {
+                cells.shift_indices_forward(index);
+            }
+        }
+        void insert(uint32_t index, const void* element) {
+            TCol::insert(index, element);
+            CHECK_ERROR("Col::insert failed");
+            if(!cells.empty()) {
+                cells.shift_indices_forward(index);
+            }
+        }
+
         void removeAt(uint32_t index) {
             if(!cells.empty()) {cells.removeAtByValue(index);}
             TCol::removeAt(index);
@@ -1060,6 +1123,17 @@ namespace Acorn {
         void* take(uint32_t index) {
             if(!cells.empty()) {cells.removeAtByValue(index);}
             return TCol::take(index)[0]; //<- CHECK THIS LATER!!! THIS WAS JUST A COPY PASTE
+        }
+        QCol take_range(uint32_t from, uint32_t to) {
+            DEBUG_ONLY(
+                if(from>to||to>length()) {
+                    throw_error("Invalid range in Col::take_range");
+                    return QCol();
+                }
+            )
+            if(from==to) return QCol();
+            if(!cells.empty()) {cells.removeAtByIndex(from,to);}
+            return TCol::take_range(from,to);
         }
 
         inline list<CCol*> allCells() {

@@ -154,11 +154,9 @@ namespace Acorn {
     };
 
     void Acorn_Script::YAPA_get(uint32_t YAPA_level, uint32_t id, bool is_indirect, Context& ctx, bool key_on_right, bool error_on_key_not_found, bool use_indexes) {
-        uint32_t old_type = ctx.node().type();
-        standard_sub_process(ctx);
-        if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
+        if(YAPA_sub_process(ctx,id)) {return;}
 
-        if(fire_watchers(ctx,ctx.node().left())) {return;}
+        // if(fire_watchers(ctx,ctx.node().left())) {return;} //<- a little experiment, expand on this later maybe.
 
         Ptr ptr = ctx.node().getPtr(0);
         CHECK_ERROR("Invalid Ptr for "+labels[id]+" get");
@@ -185,6 +183,7 @@ namespace Acorn {
             lookup_type = identifier_id;
         }
         if(use_indexes&&lookup_type==int_id) {
+            if(!is_live(key.value())) {throw_error(labels[id]+" get, key has a dead value",Ptr_as_string(ptr)); ptr.specialization = _DEADSPEC; return;}
             int index = key.getInt();
             if(index<col.length()) {
                 ptr[YAPA_level] = index;
@@ -202,6 +201,7 @@ namespace Acorn {
                     ptr.specialization = _DEADSPEC;
                     return; 
                 } else {
+                    if(!is_live(key.value())) {throw_error(labels[id]+" get, key has a dead value",Ptr_as_string(ptr)); ptr.specialization = _DEADSPEC; return;}
                     YAPA_add(YAPA_level,id,is_indirect,ctx,ptr,ptr,YAPA_level>1?0:duck_id,key.value().type()==string_id?key.getString():key.name(),deadptr);
                 }
             }
@@ -212,6 +212,12 @@ namespace Acorn {
         } else if(is_indirect) {
             void* ptrdata = resolve_ptr(ptr);
             CHECK_ERROR("Bad data at Ptr: ",Ptr_to_string(ptr,ptr.cachelevel));
+            DEBUG_ONLY(
+                if(resolve_to_col(ptr).element_size!=sizeof(Ptr)) {
+                    throw_error("Wrongly tagged indirect Ptr: ",Ptr_to_string(ptr,ptr.cachelevel));
+                    return;
+                }
+            );
             Ptr inner = *(Ptr*)ptrdata;
             Col& innercol = resolve_to_col(inner);
             if(innercol.tag==function_id&&key.has_qual(lparen_id)) {
@@ -272,9 +278,7 @@ namespace Acorn {
        
 
         overload_type(id,".'as'(any)",label+"_AS",make_global_value(id,sizeof(Ptr)),[this,id,YAPA_level](Context& ctx){
-            uint32_t old_type = ctx.node().type();
-            standard_sub_process(ctx);
-            if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
+            if(YAPA_sub_process(ctx,id)) return;
             Ptr ptr = ctx.node().getPtr(0);
             CHECK_ERROR("Invalid Ptr for "+labels[id]+" as");
             Node right = ctx.node().right();
@@ -292,6 +296,16 @@ namespace Acorn {
             if(resolve_overload(ctx.root())) {
                 mark_and_skip(ctx);
             }
+        });
+
+        overload_type(id,".'length'",label+"_LENGTH",make_global_value(int_id),[this,id,YAPA_level](Context& ctx){
+            uint32_t old_type = ctx.node().type();
+            standard_sub_process(ctx);
+            if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
+            Ptr ptr = ctx.node().getPtr(0);
+            CHECK_ERROR("Invalid Ptr for "+labels[id]+" length");
+            int len = resolve_YAPA_ptr(ptr,YAPA_level).length();
+            ctx.node().value().set((void*)&len);
         });
 
 
@@ -381,9 +395,7 @@ namespace Acorn {
         };
 
         overload_type(id,".'register'(string)",label+"_REGISTER",make_global_value(id,sizeof(Ptr)),[this,id,YAPA_level,is_indirect](Context& ctx){
-            uint32_t old_type = ctx.node().type();
-            standard_sub_process(ctx);
-            if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
+            if(YAPA_sub_process(ctx,id)) return;
             Ptr ptr = ctx.node().getPtr(0);
             std::string label = ctx.node().right().getString(0).to_std();
             switch(YAPA_level) {
@@ -405,9 +417,7 @@ namespace Acorn {
         });
 
         overload_type(id,".'take'(any)",label+"_TAKE",get_value,[this,id,YAPA_level](Context& ctx){
-            uint32_t old_type = ctx.node().type();
-            standard_sub_process(ctx);
-            if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
+            if(YAPA_sub_process(ctx,id)) return;
             Ptr ptr = ctx.node().getPtr(0);
             CHECK_ERROR("Invalid Ptr for "+labels[id]+" take");
             Col& col = resolve_YAPA_ptr(ptr,YAPA_level);
@@ -420,9 +430,7 @@ namespace Acorn {
             }
         });
         overload_type(id,".'pop'",label+"_POP",deadptr,[this,id,YAPA_level](Context& ctx){
-            uint32_t old_type = ctx.node().type();
-            standard_sub_process(ctx);
-            if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
+            if(YAPA_sub_process(ctx,id)) return;
             Ptr ptr = ctx.node().getPtr(0);
             CHECK_ERROR("Invalid Ptr for "+labels[id]+" pop");
             Col& col = resolve_YAPA_ptr(ptr,YAPA_level);
@@ -436,28 +444,11 @@ namespace Acorn {
             // col.pop(data);
             //ctx.node().value().set(data);
         });
-        uint32_t length_overload_id = overload_type(id,".'length'",label+"_LENGTH",make_global_value(int_id),[this,id,YAPA_level](Context& ctx){
-            uint32_t old_type = ctx.node().type();
-            standard_sub_process(ctx);
-            if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
-            Ptr ptr = ctx.node().getPtr(0);
-            CHECK_ERROR("Invalid Ptr for "+labels[id]+" length");
-            int len = resolve_YAPA_ptr(ptr,YAPA_level).length();
-            ctx.node().value().set((void*)&len);
-        });
-        // r_handlers[length_overload_id] = [this](Context& ctx){
-        //     if(ctx.root().type()==equals_id) {
-        //         Node new_qual = make_node(length_relation_qual);
-        //         new_qual.value(ctx.node().left().value());
-        //         ctx.root().left().value().quals().push(new_qual);
-        //     }
-        // };
+
 
 
         auto YAPA_has = [this,YAPA_level,id,is_indirect](Context& ctx, bool key_on_right) {
-            uint32_t old_type = ctx.node().type();
-            standard_sub_process(ctx);
-            if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
+            if(YAPA_sub_process(ctx,id)) return;
             Ptr ptr = ctx.node().getPtr(0);
             CHECK_ERROR("Invalid Ptr for "+labels[id]+" has");
             Col& col = resolve_YAPA_ptr(ptr,YAPA_level);
@@ -491,9 +482,7 @@ namespace Acorn {
             YAPA_has(ctx,true);
         });
         overload_type(id,".'indexof'(any)",label+"_INDEXOF",make_global_value(int_id),[this,id,YAPA_level](Context& ctx){
-            uint32_t old_type = ctx.node().type();
-            standard_sub_process(ctx);
-            if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
+            if(YAPA_sub_process(ctx,id)) return;
             Ptr ptr = ctx.node().getPtr(0);
             CHECK_ERROR("Invalid Ptr for "+labels[id]+" length");
             Col& owner = resolve_YAPA_ptr(ptr,YAPA_level);
@@ -514,9 +503,7 @@ namespace Acorn {
         });
 
         overload_type(id,list<std::string>{".'put'(any,any)","<<[any,any]"},label+"_PUT",make_global_value(id,sizeof(Ptr)),[this,id,YAPA_level](Context& ctx){
-            uint32_t old_type = ctx.node().type();
-            standard_sub_process(ctx);
-            if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
+            if(YAPA_sub_process(ctx,id)) return;
             Ptr ptr = ctx.node().getPtr(0);
             CHECK_ERROR("Invalid Ptr for "+labels[id]+" put");
             Col& col = resolve_YAPA_ptr(ptr,YAPA_level);
@@ -540,15 +527,24 @@ namespace Acorn {
                 size = key.name().length();
                 lookup_type = identifier_id;
             }
-            col.qput(ctx.node().right().c1().get(),data,size,lookup_type);
+
+            Value rv = ctx.node().right().c1().value();
+            if(col.tag!=rv.type()&&!(col.empty()||col.tag==duck_id||col.tag==0||(is_mutable_ptr_alias(id)&&is_mutable_ptr_alias(rv.type())))) {
+                throw_error("Can not put a ",labels[rv.type()]," into a col storing ",labels[col.tag],"s");
+                ctx.node().value().set((void*)&ptr);
+                return;
+            } else {
+                ptr.sidx = col.length();
+                col.push_default();
+                col.addcell(ptr.sidx,data,size,lookup_type);
+                assign(ptr,rv.data_ptr(),0,rv.type());
+            }
             ctx.node().value().set((void*)&ptr);
         });
 
         if(YAPA_level==1) {
             overload_type(id,".'push'(any)",label+"_PUSH",make_global_value(id,sizeof(Ptr)),[this,id,YAPA_level](Context& ctx){
-                uint32_t old_type = ctx.node().type();
-                standard_sub_process(ctx);
-                if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
+                if(YAPA_sub_process(ctx,id)) return;
                 Ptr ptr = ctx.node().getPtr(0);
                 CHECK_ERROR("Invalid Ptr for "+labels[id]+" push");
                 Col& col = resolve_YAPA_ptr(ptr,YAPA_level);
@@ -565,9 +561,7 @@ namespace Acorn {
                 ctx.node().value().set((void*)&ptr);
             });
             overload_type(id,"<<any",label+"_PUSH_OP",make_global_value(id,sizeof(Ptr)),[this,id,YAPA_level](Context& ctx){
-                uint32_t old_type = ctx.node().type();
-                standard_sub_process(ctx);
-                if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
+                if(YAPA_sub_process(ctx,id)) return;
                 Ptr ptr = ctx.node().getPtr(0);
                 CHECK_ERROR("Invalid Ptr for "+labels[id]+" push");
                 Col& col = resolve_YAPA_ptr(ptr,YAPA_level);
@@ -579,9 +573,7 @@ namespace Acorn {
                 ctx.node().value().set((void*)&ptr);
             });
             overload_type(id,".'push_default'",label+"_PUSH_DEFAULT",deadptr,[this,id,YAPA_level](Context& ctx){
-                uint32_t old_type = ctx.node().type();
-                standard_sub_process(ctx);
-                if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
+                if(YAPA_sub_process(ctx,id)) return;
                 Ptr ptr = ctx.node().getPtr(0);
                 CHECK_ERROR("Invalid Ptr for "+labels[id]+" push_default");
                 Col& col = resolve_YAPA_ptr(ptr,YAPA_level);
@@ -589,10 +581,28 @@ namespace Acorn {
             });
         }
 
+
+        overload_type(id,".'insert'(any)",label+"_INSERT",make_global_value(id,sizeof(Ptr)),[this,id,YAPA_level](Context& ctx){
+            if(YAPA_sub_process(ctx,id)) return;
+            Ptr ptr = ctx.node().getPtr(0);
+            CHECK_ERROR("Invalid Ptr for "+labels[id]+" insert");
+            Col& col = resolve_YAPA_ptr(ptr,YAPA_level);
+            Value rv = ctx.node().right().c0().value();
+            if(col.tag!=rv.type()&&!(col.empty()||col.tag==duck_id||col.tag==0||(is_mutable_ptr_alias(id)&&is_mutable_ptr_alias(rv.type())))) {
+                throw_error("Can not insert a ",labels[rv.type()]," into to a col storing ",labels[col.tag],"s");
+                ctx.node().value().set((void*)&ptr);
+                return;
+            } else {
+                uint32_t index = ctx.node().right().getInt(0);
+                ptr.sidx = index;
+                col.insert_default(index);
+                assign(ptr,rv.data_ptr(),0,rv.type());
+            }
+            ctx.node().value().set((void*)&ptr);
+        });
+
         overload_type(id,".'qset'(any,any)",label+"_QSET",deadptr,[this,id,YAPA_level](Context& ctx){
-            uint32_t old_type = ctx.node().type();
-            standard_sub_process(ctx);
-            if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
+            if(YAPA_sub_process(ctx,id)) return;
             Ptr ptr = ctx.node().getPtr(0);
             CHECK_ERROR("Invalid Ptr for "+labels[id]+" qset");
             Col& col = resolve_YAPA_ptr(ptr,YAPA_level);
@@ -601,53 +611,33 @@ namespace Acorn {
             CHECK_ERROR("Invalid arguments for "+labels[id]+" qset");
             col.qset(ptr.sidx,data,width);
         });
-        overload_type(id,".'set'(any,any)",label+"_SET",deadptr,[this,id,YAPA_level](Context& ctx){
-            uint32_t old_type = ctx.node().type();
-            standard_sub_process(ctx);
-            if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
-            Ptr ptr = ctx.node().getPtr(0);
-            CHECK_ERROR("Invalid Ptr for "+labels[id]+" set");
-            Col& col = resolve_YAPA_ptr(ptr,YAPA_level);
-            Value keyv = ctx.node().right().c0().value();
-            void* data = ctx.node().right().get(1);
-            CHECK_ERROR("Invalid arguments for "+labels[id]+" set");
-            if(keyv.type()==int_id) {
-                uint32_t index = *(int*)keyv.get();
-                if(index>=col.length()) {
-                    throw_error("script:set Index "+std::to_string(index)+" out of bounds on "+Ptr_as_string(ptr));
-                    return;
-                }
-                col.set(index,data);
-            } else if(is_ptr_alias(keyv.type())) {
-                Col& keycol = resolve_to_col(*(Ptr*)keyv.get());
-                uint32_t index = col.getidx(keycol.storage,keycol.size);
-                CHECK_ERROR("Key not found in set");
-                col.set(index,data);
-            }
+        overload_type(id,".'set'(any,any)",label+"_SET",get_value,[this,id,YAPA_level,is_indirect](Context& ctx){
+            YAPA_get(YAPA_level,id,is_indirect,ctx,false,true);
+            CHECK_ERROR("Failure during get for "+labels[id]+" set");
+            assign(ctx.node().value(),ctx.node().right().c1().value());
+        });
+        overload_type(id,".'direct_set'(any,any)",label+"_DIRECT_SET",get_value,[this,id,YAPA_level,is_indirect](Context& ctx){
+            YAPA_get(YAPA_level,id,is_indirect,ctx,false,true);
+            CHECK_ERROR("Failure during get for "+labels[id]+" direct set");
+            ctx.node().value().data_col().set(ctx.node().value().data_ptr().sidx,ctx.node().right().get(1));
         });
 
         overload_type(id,".'label'",label+"_LABEL",make_global_value(string_id,sizeof(Ptr),0,char_id,1),[this,id,YAPA_level](Context& ctx){
-            uint32_t old_type = ctx.node().type();
-            standard_sub_process(ctx);
-            if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
+            if(YAPA_sub_process(ctx,id)) return;
             Ptr p = ctx.node().getPtr(0);
             CHECK_ERROR("Invalid Ptr for "+labels[id]+" label");
             string output = resolve_string_ticket(ctx.node());
             output = resolve_YAPA_ptr(p,YAPA_level).label.to_std();
         });
         overload_type(id,".'label'(string)",label+"_LABEL_SET",deadptr,[this,id,YAPA_level](Context& ctx){
-            uint32_t old_type = ctx.node().type();
-            standard_sub_process(ctx);
-            if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
+            if(YAPA_sub_process(ctx,id)) return;
             Ptr p = ctx.node().getPtr(0);
             CHECK_ERROR("Invalid Ptr for "+labels[id]+" label set");
             string label = ctx.node().right().getString(0);
             resolve_YAPA_ptr(p,YAPA_level).label = label.to_std();
         });
         overload_type(id,".'tag'",label+"_TAG",make_global_value(int_id),[this,id,YAPA_level](Context& ctx){
-            uint32_t old_type = ctx.node().type();
-            standard_sub_process(ctx);
-            if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
+            if(YAPA_sub_process(ctx,id)) return;
             Ptr ptr = ctx.node().getPtr(0);
             CHECK_ERROR("Invalid Ptr for "+labels[id]+" tag");
             Col& col = resolve_YAPA_ptr(ptr,YAPA_level);
@@ -655,9 +645,7 @@ namespace Acorn {
             ctx.node().value().set((void*)&tag);
         });
         overload_type(id,".'tag'(int)",label+"_TAG_SET",make_global_value(int_id),[this,id,YAPA_level](Context& ctx){
-            uint32_t old_type = ctx.node().type();
-            standard_sub_process(ctx);
-            if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
+            if(YAPA_sub_process(ctx,id)) return;
             Ptr ptr = ctx.node().getPtr(0);
             CHECK_ERROR("Invalid Ptr for "+labels[id]+" tag set");
             Col& col = resolve_YAPA_ptr(ptr,YAPA_level);
@@ -665,9 +653,7 @@ namespace Acorn {
             col.tag = tag;
         });
         overload_type(id,".'element_size'",label+"_ELEMENT_SIZE",make_global_value(int_id),[this,id,YAPA_level](Context& ctx){
-            uint32_t old_type = ctx.node().type();
-            standard_sub_process(ctx);
-            if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
+            if(YAPA_sub_process(ctx,id)) return;
             Ptr ptr = ctx.node().getPtr(0);
             CHECK_ERROR("Invalid Ptr for "+labels[id]+" element_size");
             Col& col = resolve_YAPA_ptr(ptr,YAPA_level);
@@ -675,9 +661,7 @@ namespace Acorn {
             ctx.node().value().set((void*)&element_size);
         });
         overload_type(id,".'element_size'(int)",label+"_ELEMENT_SIZE_SET",make_global_value(int_id),[this,id,YAPA_level](Context& ctx){
-            uint32_t old_type = ctx.node().type();
-            standard_sub_process(ctx);
-            if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
+            if(YAPA_sub_process(ctx,id)) return;
             Ptr ptr = ctx.node().getPtr(0);
             CHECK_ERROR("Invalid Ptr for "+labels[id]+" element_size set");
             Col& col = resolve_YAPA_ptr(ptr,YAPA_level);
@@ -686,9 +670,7 @@ namespace Acorn {
         });
 
         overload_type(id,".'index'",label+"_INDEX",make_global_value(int_id),[this,id,YAPA_level](Context& ctx){
-            uint32_t old_type = ctx.node().type();
-            standard_sub_process(ctx);
-            if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
+            if(YAPA_sub_process(ctx,id)) return;
             Ptr ptr = ctx.node().getPtr(0);
             CHECK_ERROR("Invalid Ptr for "+labels[id]+" index");
             Col& col = resolve_YAPA_ptr(ptr,YAPA_level);
@@ -696,9 +678,7 @@ namespace Acorn {
             ctx.node().value().set((void*)&index);
         });
         overload_type(id,".'index'(int)",label+"_INDEX_SET",make_global_value(int_id),[this,id,YAPA_level](Context& ctx){
-            uint32_t old_type = ctx.node().type();
-            standard_sub_process(ctx);
-            if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
+            if(YAPA_sub_process(ctx,id)) return;
             Ptr ptr = ctx.node().getPtr(0);
             CHECK_ERROR("Invalid Ptr for "+labels[id]+" index set");
             Col& col = resolve_YAPA_ptr(ptr,YAPA_level);
@@ -707,9 +687,7 @@ namespace Acorn {
         });
 
         overload_type(id,".'celllabel'",label+"_CELLLABEL",make_global_value(string_id,sizeof(Ptr),0,char_id,1),[this,id,YAPA_level](Context& ctx){
-            uint32_t old_type = ctx.node().type();
-            standard_sub_process(ctx);
-            if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
+            if(YAPA_sub_process(ctx,id)) return;
             Ptr p = ctx.node().getPtr(0);
             CHECK_ERROR("Left arg of cellabel is invalid");
             string output = resolve_string_ticket(ctx.node());
@@ -721,23 +699,19 @@ namespace Acorn {
                 output = "";
             }
         });
-        overload_type(id,".'celllabel'(string)",label+"_CELLLABEL_SET",make_global_value(id,sizeof(Ptr)),[this,id,YAPA_level](Context& ctx){
-            uint32_t old_type = ctx.node().type();
-            standard_sub_process(ctx);
-            if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
+        overload_type(id,".'celllabel'(any)",label+"_CELLLABEL_SET",make_global_value(id,sizeof(Ptr)),[this,id,YAPA_level](Context& ctx){
+            if(YAPA_sub_process(ctx,id)) return;
             Ptr p = ctx.node().getPtr(0);
             CHECK_ERROR("Left arg of cellabel is invalid");
             string label = ctx.node().right().getString(0);
             Col& cellcol = resolve_YAPA_ptr(p,YAPA_level);
             CHECK_ERROR("Unable to resolve some elmenets of celllabel, label pooltag or cellcol");
             CCol* cellptr = cellcol.cells.find_cell(p.sidx);
-            if(!cellptr) {
-                cellcol.addcell(p.sidx,resolve_ptr(label), label.length(), string_id);
-            } else {
-                CCol& cell = *cellptr;
-                cell.store(resolve_ptr(label), label.length(),string_id);
-                cell.index = p.sidx;
+            if(cellptr) {
+                uint32_t cellidx = derive_offset(&cellcol.cells.get(0),cellptr,sizeof(CCol));
+                cellcol.cells.removeAt(cellidx);
             }
+            cellcol.addcell(p.sidx,label.col().storage,label.length(),string_id);
             ctx.node().value().set((void*)&p);
         });
 
@@ -752,6 +726,28 @@ namespace Acorn {
             } else {
                 output = "";
             }
+        });
+
+        overload_type(id,".'remove'",label+"_REMOVE",deadptr,[this,id,YAPA_level,is_indirect](Context& ctx){
+            if(YAPA_sub_process(ctx,id)) return;
+            Ptr p = ctx.node().getPtr(0);
+            CHECK_ERROR("Left arg of remove is invalid");
+            Col& col = resolve_YAPA_ptr(p,YAPA_level);
+            if(is_indirect) {
+                recycle(*(Ptr*)resolve_ptr(p));
+            }
+            col.removeAt(p.sidx);
+        });
+        overload_type(id,".'remove'(int)",label+"_REMOVE_IDX",deadptr,[this,id,YAPA_level,is_indirect](Context& ctx){
+            if(YAPA_sub_process(ctx,id)) return;
+            Ptr p = ctx.node().getPtr(0);
+            CHECK_ERROR("Left arg of remove is invalid");
+            p.sidx = ctx.node().right().getInt(0);
+            Col& col = resolve_YAPA_ptr(p,YAPA_level);
+            if(is_indirect) {
+                recycle(*(Ptr*)resolve_ptr(p));
+            }
+            col.removeAt(p.sidx);
         });
 
         
@@ -816,6 +812,12 @@ namespace Acorn {
                             ctx.state(result);//And propagate up
                         } 
                         if(kind == 2) {break;} //Otherwise break away
+                        if(backwards) {
+                            if(*i_ptr==0) break;
+                            (*i_ptr)--;
+                        } else {
+                            (*i_ptr)++;
+                        }
                         continue;
                     } else { //If it's a return, pass it up
                         ctx.state(result);
@@ -834,18 +836,14 @@ namespace Acorn {
             }
         };
         overload_type(id,list<std::string>{".'iter'([](any))",".'iter'(function)"}, label+"_ITER", make_global_value(id,sizeof(Ptr)), [this,do_iter,id,YAPA_level](Context& ctx){
-            uint32_t old_type = ctx.node().type();
-            standard_sub_process(ctx);
-            if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
+            if(YAPA_sub_process(ctx,id)) return;
             Ptr& ptr = ctx.node().getPtr(0);
             CHECK_ERROR("Invalid Ptr for "+labels[id]+" iter");
             do_iter(ctx,ptr,ctx.node().right().getNode(0).scope(),ctx.node().right().getNode(0).children().last().c0(),deadptr);
             ctx.node().value().set((void*)&ptr);
         });
         overload_type(id,list<std::string>{".'iter'([](any,any))",".'iter'(function)"}, label+"_ITER_IDX", make_global_value(id,sizeof(Ptr)), [this,do_iter,id,YAPA_level](Context& ctx){
-            uint32_t old_type = ctx.node().type();
-            standard_sub_process(ctx);
-            if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
+            if(YAPA_sub_process(ctx,id)) return;
             Ptr& ptr = ctx.node().getPtr(0);
             CHECK_ERROR("Invalid Ptr for "+labels[id]+" iter idx");
             do_iter(ctx,ptr,ctx.node().right().getNode(0).scope(),ctx.node().right().getNode(0).children().last().c0(),ctx.node().right().getNode(0).children().last().c1());
@@ -853,9 +851,7 @@ namespace Acorn {
         });
 
         overload_type(id,list<std::string>{".'iter'(=>)",".'do'(=>)",".'forEach'(=>)",".'values'(=>)"}, label+"_ITER_EXPR", make_global_value(id,sizeof(Ptr)), [this,do_iter,id,YAPA_level](Context& ctx){
-            uint32_t old_type = ctx.node().type();
-            standard_sub_process(ctx);
-            if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
+            if(YAPA_sub_process(ctx,id)) return;
             Ptr& ptr = ctx.node().getPtr(0);
             CHECK_ERROR("Invalid Ptr for "+labels[id]+" iter expr");
             Node arg = ctx.node().right().c0().left();
@@ -864,9 +860,7 @@ namespace Acorn {
         });
 
         overload_type(id,list<std::string>{".'every'(=>)"}, label+"_EVERY", make_global_value(bool_id), [this,do_iter,id,YAPA_level](Context& ctx){
-            uint32_t old_type = ctx.node().type();
-            standard_sub_process(ctx);
-            if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
+            if(YAPA_sub_process(ctx,id)) return;
             Ptr& ptr = ctx.node().getPtr(0);
             CHECK_ERROR("Invalid Ptr for "+labels[id]+" every");
             Node arg = ctx.node().right().c0().left();
@@ -885,9 +879,7 @@ namespace Acorn {
             ctx.node().value().set((void*)&b);
         });
         overload_type(id,list<std::string>{".'some'(=>)"}, label+"_SOME", make_global_value(bool_id), [this,do_iter,id,YAPA_level](Context& ctx){
-            uint32_t old_type = ctx.node().type();
-            standard_sub_process(ctx);
-            if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
+            if(YAPA_sub_process(ctx,id)) return;
             Ptr& ptr = ctx.node().getPtr(0);
             CHECK_ERROR("Invalid Ptr for "+labels[id]+" some");
             Node arg = ctx.node().right().c0().left();
@@ -906,9 +898,7 @@ namespace Acorn {
             ctx.node().value().set((void*)&b);
         });
         overload_type(id,list<std::string>{".'none'(=>)"}, label+"_NONE", make_global_value(bool_id), [this,do_iter,id,YAPA_level](Context& ctx){
-            uint32_t old_type = ctx.node().type();
-            standard_sub_process(ctx);
-            if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
+            if(YAPA_sub_process(ctx,id)) return;
             Ptr& ptr = ctx.node().getPtr(0);
             CHECK_ERROR("Invalid Ptr for "+labels[id]+" none");
             Node arg = ctx.node().right().c0().left();
@@ -927,9 +917,7 @@ namespace Acorn {
             ctx.node().value().set((void*)&b);
         });
         overload_type(id,list<std::string>{".'find'(=>)"}, label+"_FIND", get_value, [this,do_iter,id,YAPA_level](Context& ctx){
-            uint32_t old_type = ctx.node().type();
-            standard_sub_process(ctx);
-            if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
+            if(YAPA_sub_process(ctx,id)) return;
             Ptr& ptr = ctx.node().getPtr(0);
             CHECK_ERROR("Invalid Ptr for "+labels[id]+" find");
             Node arg = ctx.node().right().c0().left();
@@ -955,6 +943,11 @@ namespace Acorn {
             uint32_t to = ctx.node().right().getInt(1);
             
             if(from == to) return;
+
+            CCol* fromcell = col.cells.find_cell(from);
+            CCol* tocell = col.cells.find_cell(to);
+            if(tocell) {tocell->index=from;}
+            if(fromcell) {fromcell->index=to;}
 
             auto* a = static_cast<std::byte*>(col.sget(from));
             auto* b = static_cast<std::byte*>(col.sget(to));
@@ -992,9 +985,7 @@ namespace Acorn {
             }
         });
         overload_type(id,list<std::string>{".'iter_rev'(=>)",".'do_back'(=>)"}, label+"_ITER_EXPR_REV", make_global_value(id,sizeof(Ptr)), [this,do_iter,id,YAPA_level](Context& ctx){
-            uint32_t old_type = ctx.node().type();
-            standard_sub_process(ctx);
-            if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
+            if(YAPA_sub_process(ctx,id)) return;
             Ptr& ptr = ctx.node().getPtr(0);
             CHECK_ERROR("Invalid Ptr for "+labels[id]+" iter expr reverse");
             Node arg = ctx.node().right().c0().left();
@@ -1049,9 +1040,7 @@ namespace Acorn {
 
         //Needs a lot more extra handeling, this is just a stub for now.
         overload_type(id,list<std::string>{".'erase_if'(=>)"}, label+"_ERASE_IF", make_global_value(id,sizeof(Ptr)), [this,do_iter,id,YAPA_level](Context& ctx){
-            uint32_t old_type = ctx.node().type();
-            standard_sub_process(ctx);
-            if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
+            if(YAPA_sub_process(ctx,id)) return;
             Ptr& ptr = ctx.node().getPtr(0);
             CHECK_ERROR("Invalid Ptr for "+labels[id]+" erase_if");
             Col& col = resolve_YAPA_ptr(ptr,YAPA_level);
@@ -1160,15 +1149,28 @@ namespace Acorn {
                         default: break;
                     }
                 }
-                standard_travel_pass(body, ctx.sub());
+                uint32_t result = standard_travel_pass(body, ctx.sub());
+                if(result > 0) {
+                    uint32_t kind = result % 4;
+                    if(kind == 2 || kind == 3) {//Break or continue
+                        if(result>=4) {
+                            result -= 4;//Consume one magnitude
+                            ctx.state(result);//And propagate up
+                        } 
+                        if(kind == 2) {break;} //Otherwise break away
+                        (*i_ptr)++;
+                        continue;
+                    } else { //If it's a return, pass it up
+                        ctx.state(result);
+                        break;
+                    }
+                }
                 (*i_ptr)++;
             }
         };
         
         overload_type(id,list<std::string>{".'cells'([](any))",".'cells'(function)"}, label+"_CELLS", make_global_value(id,sizeof(Ptr)), [this,do_cells,id,YAPA_level](Context& ctx){
-            uint32_t old_type = ctx.node().type();
-            standard_sub_process(ctx);
-            if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
+            if(YAPA_sub_process(ctx,id)) return;
             Ptr& ptr = ctx.node().getPtr(0);
             CHECK_ERROR("Invalid Ptr for "+labels[id]+" cells");
             Node lambda = ctx.node().right().getNode(0);
@@ -1177,9 +1179,7 @@ namespace Acorn {
             ctx.node().value().set((void*)&ptr);
         });
         overload_type(id,list<std::string>{".'cells'([](any,any))",".'cells'(function)"}, label+"_CELLS_KEY", make_global_value(id,sizeof(Ptr)), [this,do_cells,id,YAPA_level](Context& ctx){
-            uint32_t old_type = ctx.node().type();
-            standard_sub_process(ctx);
-            if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
+            if(YAPA_sub_process(ctx,id)) return;
             Ptr& ptr = ctx.node().getPtr(0);
             CHECK_ERROR("Invalid Ptr for "+labels[id]+" cells key");
             Node lambda = ctx.node().right().getNode(0);
@@ -1188,9 +1188,7 @@ namespace Acorn {
             ctx.node().value().set((void*)&ptr);
         });
         overload_type(id,list<std::string>{".'cells'([](any,any,any))",".'cells'(function)"}, label+"_CELLS_KEY_IDX", make_global_value(id,sizeof(Ptr)), [this,do_cells,id,YAPA_level](Context& ctx){
-            uint32_t old_type = ctx.node().type();
-            standard_sub_process(ctx);
-            if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
+            if(YAPA_sub_process(ctx,id)) return;
             Ptr& ptr = ctx.node().getPtr(0);
             CHECK_ERROR("Invalid Ptr for "+labels[id]+" cells key idx");
             Node lambda = ctx.node().right().getNode(0);
@@ -1199,9 +1197,7 @@ namespace Acorn {
             ctx.node().value().set((void*)&ptr);
         });
         overload_type(id,list<std::string>{".'cells'(=>)",".'forEachCell'(=>)",".'eachCell'(=>)"}, label+"_CELLS_EXPR", make_global_value(id,sizeof(Ptr)), [this,do_cells,id,YAPA_level](Context& ctx){
-            uint32_t old_type = ctx.node().type();
-            standard_sub_process(ctx);
-            if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
+            if(YAPA_sub_process(ctx,id)) return;
             Ptr& ptr = ctx.node().getPtr(0);
             CHECK_ERROR("Invalid Ptr for "+labels[id]+" cells expr");
             Node args = ctx.node().right().c0().left();
@@ -1209,9 +1205,7 @@ namespace Acorn {
             ctx.node().value().set((void*)&ptr);
         });
         overload_type(id,list<std::string>{".'keys'(=>)"}, label+"_KEYS_EXPR", make_global_value(id,sizeof(Ptr)), [this,do_cells,id,YAPA_level](Context& ctx){
-            uint32_t old_type = ctx.node().type();
-            standard_sub_process(ctx);
-            if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
+            if(YAPA_sub_process(ctx,id)) return;
             Ptr& ptr = ctx.node().getPtr(0);
             CHECK_ERROR("Invalid Ptr for "+labels[id]+" cells expr");
             Node args = ctx.node().right().c0().left();
@@ -1220,53 +1214,220 @@ namespace Acorn {
         });
         
         overload_type(id,".'clear'",label+"_CLEAR",deadptr,[this,id,YAPA_level](Context& ctx){
-            uint32_t old_type = ctx.node().type();
-            standard_sub_process(ctx);
-            if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
+            if(YAPA_sub_process(ctx,id)) return;
             Ptr ptr = ctx.node().getPtr(0);
             CHECK_ERROR("Invalid Ptr for "+labels[id]+" add");
             Col& col = resolve_YAPA_ptr(ptr,YAPA_level);
             col.clear(); col.cells.clear();
         });
 
+        overload_type(id,list<std::string>{".'split'(any)",".'split'(any(...))"},label+"_SPLIT",make_global_value(collection_id,sizeof(Ptr)),[this,id,YAPA_level](Context& ctx){
+            if(YAPA_sub_process(ctx,id)) return;
+            Ptr ptr = ctx.node().getPtr(0);
+            CHECK_ERROR("Invalid Ptr for "+labels[id]+" split");
+            Col& col = resolve_YAPA_ptr(ptr,YAPA_level);
+        
+            uint32_t esize = col.element_size;
+            uint32_t tag = col.tag;
+            uint32_t len = col.length();
+        
+            Ptr lp = ctx.node().left().value().data_ptr();
+            Ptr rp = ctx.node().right().c0().value().data_ptr();
+        
+            Ptr colptr = resolve_ticket(ctx.node(),sizeof(Ptr),id);
+            uint32_t last = 0;
+            uint32_t index = 0;
+            while(last<len) {
+                uint32_t width = 0;
+                uint32_t at = find(lp,rp,last,0,&width);
+                CHECK_ERROR("Failure during find in split");
+                bool finished = at==UINT32_MAX;
+        
+                if(finished) {
+                    at = len;
+                } else if(width==0) {
+                    throw_error("Zero width delimiter in split");
+                    return;
+                }
+        
+                if(index>=resolve_to_col(colptr).length()) {
+                    resize_col(colptr,index+1);
+                }
+                Ptr out = *(Ptr*)resolve_to_col(colptr).get(index);
+        
+                if(!is_live(out)||!is_owning(out)) { //Yes these are reduntent in the current model but I want to be safe in case I change this
+                    out = get_ticket(colptr,esize,tag);
+                    resolve_to_col(colptr).set(index,(void*)&out);
+                }
+        
+                assign_range(out,ptr,last,at);
+                CHECK_ERROR("Failure during range assignment in split");
+                index++;
+        
+                if(finished) break;
+                last = at+width;
+            }
+            resize_col(colptr,index);
+        });
+
+        overload_type(id,list<std::string>{".'split'(any,=>)",".'split'(any(...),=>)"},label+"_SPLIT_EXPR",make_global_value(id,sizeof(Ptr)),[this,id,YAPA_level](Context& ctx){
+            if(YAPA_sub_process(ctx,id)) return;
+            Ptr ptr = ctx.node().getPtr(0);
+            CHECK_ERROR("Invalid Ptr for "+labels[id]+" split");
+            Col& col = resolve_YAPA_ptr(ptr,YAPA_level);
+        
+            uint32_t esize = col.element_size;
+            uint32_t tag = col.tag;
+            uint32_t len = col.length();
+        
+            Ptr lp = ctx.node().left().value().data_ptr();
+            Ptr rp = ctx.node().right().c0().value().data_ptr();
+
+
+            Node arg = ctx.node().right().c1().left();
+            Node body = ctx.node().right().c1().scope();
+
+            Node element = arg.c0();
+            if(element.value().type()==duck_id) {
+                element.value().retype(id,sizeof(Ptr));
+            }
+            Ptr out = resolve_ticket(element,esize,tag);
+            CHECK_ERROR("Failure resolving split argument ticket");
+        
+            uint32_t last = 0;
+            uint32_t index = 0;
+            while(last<len) {
+                uint32_t width = 0;
+                uint32_t at = find(lp,rp,last,0,&width);
+                CHECK_ERROR("Failure during find in split");
+                bool finished = at==UINT32_MAX;
+        
+                if(finished) {
+                    at = len;
+                } else if(width==0) {
+                    throw_error("Zero width delimiter in split");
+                    return;
+                }
+                assign_range(out,ptr,last,at);
+                CHECK_ERROR("Failure during range assignment in split");
+                last = finished ? len : at+width;
+                uint32_t result = standard_travel_pass(body,ctx.sub());
+                if(result > 0) {
+                    uint32_t kind = result % 4;
+                    if(kind == 2 || kind == 3) {//Break or continue
+                        if(result>=4) {
+                            result -= 4;//Consume one magnitude
+                            ctx.state(result);//And propagate up
+                        } 
+                        if(kind == 2) {break;} //Otherwise break away
+                        index++;
+                        continue;
+                    } else { //If it's a return, pass it up
+                        ctx.state(result);
+                        break;
+                    }
+                }
+                index++;
+                if(finished) break;
+            }
+            ctx.node().value().set((void*)&ptr);
+        });
+
+
+        overload_type(id,list<std::string>{".'substr'(any)", ".'substr'(any,any)",".'subsect'(any)", ".'subsect'(any,any)"},label+"_SUBSECT",make_global_value(id,sizeof(Ptr)),[this,id,YAPA_level](Context& ctx){
+            if(YAPA_sub_process(ctx,id)) return;
+            Ptr ptr = ctx.node().getPtr(0);
+            CHECK_ERROR("Invalid Ptr for "+labels[id]+" subsect");
+            Col& col = resolve_YAPA_ptr(ptr,YAPA_level);
+            uint32_t from = ctx.node().right().getInt(0);
+            uint32_t to = col.length();
+            if(ctx.node().right().children().length()>1) {
+                to = from+ctx.node().right().getInt(1);
+            }
+            assign_range(resolve_ticket(ctx.node(),col.element_size,col.tag),ptr,from,to);
+        });
+        overload_type(id,list<std::string>{".'slice'(any,any)"},label+"_SLICE",make_global_value(id,sizeof(Ptr)),[this,id,YAPA_level](Context& ctx){
+            if(YAPA_sub_process(ctx,id)) return;
+            Ptr ptr = ctx.node().getPtr(0);
+            CHECK_ERROR("Invalid Ptr for "+labels[id]+" slice");
+            Col& col = resolve_YAPA_ptr(ptr,YAPA_level);
+            uint32_t from = ctx.node().right().getInt(0);
+            uint32_t to = ctx.node().right().getInt(1);
+            assign_range(resolve_ticket(ctx.node(),col.element_size,col.tag),ptr,from,to);
+        });
+        overload_type(id,list<std::string>{".'slice'(any,any,any)",".'slice'(any(...),any,any)"},label+"_FIND_AND_SLICE",make_global_value(id,sizeof(Ptr)),[this,id,YAPA_level](Context& ctx){
+            if(YAPA_sub_process(ctx,id)) return;
+            Ptr ptr = ctx.node().getPtr(0);
+            CHECK_ERROR("Invalid Ptr for "+labels[id]+" find and slice");
+            Col& col = resolve_YAPA_ptr(ptr,YAPA_level);
+            Ptr lp  = ctx.node().left().value().data_ptr();
+            Ptr rp = ctx.node().right().c0().value().data_ptr();
+            uint32_t section_width = 0;
+            uint32_t from = find(lp,rp,0,ctx.node().right().getInt(1),&section_width);
+            uint32_t to = find(lp,rp,0,ctx.node().right().getInt(2));
+            CHECK_ERROR("Failure during find and slice");
+            if(from==UINT32_MAX) {throw_error("First delimier could not be found in range for find and slice"); return;}
+            if(to==UINT32_MAX) {throw_error("Second delimiter could not be found in range for find and slice"); return;}
+            if(from>to) {throw_error("Invalid range for find and slice: ",from,"->",to); return;}
+            from+=section_width;
+            if(from>to) {from=to;}
+            assign_range(resolve_ticket(ctx.node(),col.element_size,col.tag),ptr,from,to);
+        });
+        overload_type(id,list<std::string>{".'find'(any)", ".'find'(any,any)", ".'find_from'(any,any)", ".'find'(any,any,any)",".'find'(any(...))", ".'find'(any(...),any)", ".'find_from'(any(...),any)", ".'find'(any(...),any,any)"},label+"_FIND",make_global_value(int_id,4),[this,id,YAPA_level](Context& ctx){
+            if(YAPA_sub_process(ctx,id)) return;
+            Ptr ptr = ctx.node().getPtr(0);
+            CHECK_ERROR("Invalid Ptr for "+labels[id]+" find");
+            Ptr lp  = ctx.node().left().value().data_ptr();
+            Ptr rp = ctx.node().right().c0().value().data_ptr();
+            uint32_t foundat = 0;
+            uint32_t from = 0; if(ctx.node().right().children().length()>1) {from = ctx.node().right().getInt(1);}
+            uint32_t nth = 0; if(ctx.node().right().children().length()>2) {nth = ctx.node().right().getInt(2);}
+            foundat = find(lp,rp,from,nth);
+            CHECK_ERROR("Error in find");
+            ctx.node().value().set((void*)&foundat);
+        });
+        overload_type(id,list<std::string>{".'find_nth'(any,any)",".'find_nth'(any,any,any)",".'find_nth'(any(...),any)",".'find_nth'(any(...),any,any)"},label+"_FIND_NTH",make_global_value(int_id,4),[this,id,YAPA_level](Context& ctx){
+            if(YAPA_sub_process(ctx,id)) return;
+            Ptr ptr = ctx.node().getPtr(0);
+            CHECK_ERROR("Invalid Ptr for "+labels[id]+" find_nth");
+            Ptr lp  = ctx.node().left().value().data_ptr();
+            Ptr rp = ctx.node().right().c0().value().data_ptr();
+            uint32_t foundat = 0;
+            uint32_t nth = 0; if(ctx.node().right().children().length()>1) {nth = ctx.node().right().getInt(1);}
+            uint32_t from = 0; if(ctx.node().right().children().length()>2) {from = ctx.node().right().getInt(2);}
+            foundat = find(lp,rp,from,nth);
+            CHECK_ERROR("Error in find_nth");
+            ctx.node().value().set((void*)&foundat);
+        });
+
         overload_type(id,".'print_lock_state'",label+"_PRINT_LOCK_STATE",deadptr,[this,id,YAPA_level](Context& ctx){
-            uint32_t old_type = ctx.node().type();
-            standard_sub_process(ctx);
-            if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
+            if(YAPA_sub_process(ctx,id)) return;
             Ptr ptr = ctx.node().getPtr(0);
             Col& col = resolve_YAPA_ptr(ptr,YAPA_level);
             print("Lock state: ",(uint32_t)col.live.load());
         });
         overload_type(id,".'clear_lock'",label+"_CLEAR_LOCK",deadptr,[this,id,YAPA_level](Context& ctx){
-            uint32_t old_type = ctx.node().type();
-            standard_sub_process(ctx);
-            if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
+            if(YAPA_sub_process(ctx,id)) return;
             Ptr ptr = ctx.node().getPtr(0);
             Col& col = resolve_YAPA_ptr(ptr,YAPA_level);
             col.live.store(0);
         });
         overload_type(id,".'clear_all_locks'",label+"_CLEAR_ALL_LOCKS",deadptr,[this,id,YAPA_level](Context& ctx){
-            uint32_t old_type = ctx.node().type();
-            standard_sub_process(ctx);
-            if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
+            if(YAPA_sub_process(ctx,id)) return;
             Ptr ptr = ctx.node().getPtr(0);
             Col& col = resolve_YAPA_ptr(ptr,YAPA_level);
             clear_all_col_locks(col);
         });
 
         overload_type(id,".'unlock'",label+"_UNLOCK",deadptr,[this,id,YAPA_level](Context& ctx){
-            uint32_t old_type = ctx.node().type();
-            standard_sub_process(ctx);
-            if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
+            if(YAPA_sub_process(ctx,id)) return;
             Ptr ptr = ctx.node().getPtr(0);
             CHECK_ERROR("Invalid Ptr for "+labels[id]+" unlock");
             Col& col = resolve_YAPA_ptr(ptr,YAPA_level);
             col.unlock();
         });
         overload_type(id,".'try_lock'",label+"_TRY_LOCK",make_global_value(bool_id),[this,id,YAPA_level](Context& ctx){
-            uint32_t old_type = ctx.node().type();
-            standard_sub_process(ctx);
-            if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
+            if(YAPA_sub_process(ctx,id)) return;
             Ptr ptr = ctx.node().getPtr(0);
             CHECK_ERROR("Invalid Ptr for "+labels[id]+" try_lock");
             Col& col = resolve_YAPA_ptr(ptr,YAPA_level);
@@ -1275,9 +1436,7 @@ namespace Acorn {
             ctx.node().value().set((void*)&b);
         });
         overload_type(id,".'try_lock'(float)",label+"_TRY_LOCK_TIME",make_global_value(bool_id),[this,id,YAPA_level](Context& ctx){
-            uint32_t old_type = ctx.node().type();
-            standard_sub_process(ctx);
-            if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
+            if(YAPA_sub_process(ctx,id)) return;
             Ptr ptr = ctx.node().getPtr(0);
             CHECK_ERROR("Invalid Ptr for "+labels[id]+" try_lock time");
             Col& col = resolve_YAPA_ptr(ptr,YAPA_level);
@@ -1287,9 +1446,7 @@ namespace Acorn {
             ctx.node().value().set((void*)&b);
         });
         overload_type(id,".'try_lock_forever'",label+"_TRY_LOCK_FOREVER",make_global_value(bool_id),[this,id,YAPA_level](Context& ctx){
-            uint32_t old_type = ctx.node().type();
-            standard_sub_process(ctx);
-            if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
+            if(YAPA_sub_process(ctx,id)) return;
             Ptr ptr = ctx.node().getPtr(0);
             CHECK_ERROR("Invalid Ptr for "+labels[id]+" try_lock_forever");
             Col& col = resolve_YAPA_ptr(ptr,YAPA_level);
@@ -1298,64 +1455,56 @@ namespace Acorn {
         });
 
         overload_type(id,".'try_lock_then'",label+"_TRY_LOCK_THEN",deadptr,[this,id,YAPA_level](Context& ctx){
-            uint32_t old_type = ctx.node().type();
-            standard_sub_process(ctx);
-            if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
+            if(YAPA_sub_process(ctx,id)) return;
             Ptr ptr = ctx.node().getPtr(0);
             CHECK_ERROR("Invalid Ptr for "+labels[id]+" try_lock");
             Col& col = resolve_YAPA_ptr(ptr,YAPA_level);
             if(is_live(ctx.node().right().scope())) {
                 if(col.try_lock()) {
                     standard_travel_pass(ctx.node().right().scope(),ctx.sub());
-                    col.unlock();
+                    resolve_YAPA_ptr(ptr,YAPA_level).unlock();
                 }
             } else {
                 throw_error("Try lock then was not provided with any scope");
             }   
         });
         overload_type(id,".'try_lock_forever_then'",label+"_TRY_LOCK_FORVER_THEN",deadptr,[this,id,YAPA_level](Context& ctx){
-            uint32_t old_type = ctx.node().type();
-            standard_sub_process(ctx);
-            if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
+            if(YAPA_sub_process(ctx,id)) return;
             Ptr ptr = ctx.node().getPtr(0);
             CHECK_ERROR("Invalid Ptr for "+labels[id]+" try_lock_forever");
             Col& col = resolve_YAPA_ptr(ptr,YAPA_level);
             if(is_live(ctx.node().right().scope())) {
                 if(col.try_lock_forever()) {
                     standard_travel_pass(ctx.node().right().scope(),ctx.sub());
-                    col.unlock();
+                    resolve_YAPA_ptr(ptr,YAPA_level).unlock();
                 }
             } else {
                 throw_error("Try lock forever then was not provided with any scope");
             }   
         });
         overload_type(id,".'try_read_then'",label+"_TRY_READ_THEN",deadptr,[this,id,YAPA_level](Context& ctx){
-            uint32_t old_type = ctx.node().type();
-            standard_sub_process(ctx);
-            if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
+            if(YAPA_sub_process(ctx,id)) return;
             Ptr ptr = ctx.node().getPtr(0);
             CHECK_ERROR("Invalid Ptr for "+labels[id]+" try_red");
             Col& col = resolve_YAPA_ptr(ptr,YAPA_level);
             if(is_live(ctx.node().right().scope())) {
                 if(col.try_read()) {
                     standard_travel_pass(ctx.node().right().scope(),ctx.sub());
-                    col.unlock();
+                    resolve_YAPA_ptr(ptr,YAPA_level).unlock();
                 }
             } else {
                 throw_error("Try read then was not provided with any scope");
             }   
         });
         overload_type(id,".'try_read_forever_then'",label+"_TRY_READ_FORVER_THEN",deadptr,[this,id,YAPA_level](Context& ctx){
-            uint32_t old_type = ctx.node().type();
-            standard_sub_process(ctx);
-            if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
+            if(YAPA_sub_process(ctx,id)) return;
             Ptr ptr = ctx.node().getPtr(0);
             CHECK_ERROR("Invalid Ptr for "+labels[id]+" try_lock_forever");
             Col& col = resolve_YAPA_ptr(ptr,YAPA_level);
             if(is_live(ctx.node().right().scope())) {
                 if(col.try_read_forever()) {
                     standard_travel_pass(ctx.node().right().scope(),ctx.sub());
-                    col.unlock();
+                    resolve_YAPA_ptr(ptr,YAPA_level).unlock();
                 }
             } else {
                 throw_error("Try read forever then was not provided with any scope");
@@ -1363,9 +1512,7 @@ namespace Acorn {
         });
 
         overload_type(id,".'try_read'",label+"_TRY_READ",make_global_value(bool_id),[this,id,YAPA_level](Context& ctx){
-            uint32_t old_type = ctx.node().type();
-            standard_sub_process(ctx);
-            if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
+            if(YAPA_sub_process(ctx,id)) return;
             Ptr ptr = ctx.node().getPtr(0);
             CHECK_ERROR("Invalid Ptr for "+labels[id]+" try_read");
             Col& col = resolve_YAPA_ptr(ptr,YAPA_level);
@@ -1374,9 +1521,7 @@ namespace Acorn {
             ctx.node().value().set((void*)&b);
         });
         overload_type(id,".'try_read'(float)",label+"_TRY_READ_TIME",make_global_value(bool_id),[this,id,YAPA_level](Context& ctx){
-            uint32_t old_type = ctx.node().type();
-            standard_sub_process(ctx);
-            if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
+            if(YAPA_sub_process(ctx,id)) return;
             Ptr ptr = ctx.node().getPtr(0);
             CHECK_ERROR("Invalid Ptr for "+labels[id]+" try_read");
             Col& col = resolve_YAPA_ptr(ptr,YAPA_level);
@@ -1386,9 +1531,7 @@ namespace Acorn {
             ctx.node().value().set((void*)&b);
         });
         overload_type(id,".'try_read_forever'",label+"_TRY_READ_FOREVER",make_global_value(bool_id),[this,id,YAPA_level](Context& ctx){
-            uint32_t old_type = ctx.node().type();
-            standard_sub_process(ctx);
-            if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
+            if(YAPA_sub_process(ctx,id)) return;
             Ptr ptr = ctx.node().getPtr(0);
             CHECK_ERROR("Invalid Ptr for "+labels[id]+" try_red_forever");
             Col& col = resolve_YAPA_ptr(ptr,YAPA_level);
@@ -1452,9 +1595,7 @@ namespace Acorn {
         }
 
         overload_type(id,".'adopt'(any)",label+"_ADOPT",deadptr,[this,id,YAPA_level](Context& ctx){
-            uint32_t old_type = ctx.node().type();
-            standard_sub_process(ctx);
-            if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
+            if(YAPA_sub_process(ctx,id)) return;
             Ptr ptr = ctx.node().getPtr(0);
             CHECK_ERROR("Invalid Ptr for "+labels[id]+" adopt");
             ColColCol& subunit = resolve_to_subunit(ptr);
@@ -1466,9 +1607,7 @@ namespace Acorn {
 
         if(YAPA_level>1) {
             overload_type(id,list<std::string>{".'add'", ".'add'(...)"},label+"_ADD",get_value,[this,id,YAPA_level,is_indirect](Context& ctx){
-                uint32_t old_type = ctx.node().type();
-                standard_sub_process(ctx);
-                if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
+                if(YAPA_sub_process(ctx,id)) return;
                 Ptr ptr = ctx.node().getPtr(0);
                 CHECK_ERROR("Invalid Ptr for "+labels[id]+" add");
                 Col& col = resolve_YAPA_ptr(ptr,YAPA_level);
@@ -1568,6 +1707,14 @@ namespace Acorn {
         });
 
         return id;
+
+        // r_handlers[length_overload_id] = [this](Context& ctx){
+        //     if(ctx.root().type()==equals_id) {
+        //         Node new_qual = make_node(length_relation_qual);
+        //         new_qual.value(ctx.node().left().value());
+        //         ctx.root().left().value().quals().push(new_qual);
+        //     }
+        // };
     }
 
     uint32_t Acorn_Script::make_YAPA_type(const std::string& label, uint32_t YAPA_level, bool is_indirect) {

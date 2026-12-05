@@ -1359,15 +1359,15 @@ namespace Acorn {
             if(YAPA_sub_process(ctx,id)) return;
             Ptr ptr = ctx.node().getPtr(0);
             CHECK_ERROR("Invalid Ptr for "+labels[id]+" find and slice");
-            Col& col = resolve_YAPA_ptr(ptr,YAPA_level);
             Ptr lp  = ctx.node().left().value().data_ptr();
             Ptr rp = ctx.node().right().c0().value().data_ptr();
             uint32_t section_width = 0;
             uint32_t from = find(lp,rp,0,ctx.node().right().getInt(1),&section_width);
             uint32_t to = find(lp,rp,0,ctx.node().right().getInt(2));
+            Col& col = resolve_YAPA_ptr(ptr,YAPA_level);
             CHECK_ERROR("Failure during find and slice");
             if(from==UINT32_MAX) {throw_error("First delimier could not be found in range for find and slice"); return;}
-            if(to==UINT32_MAX) {throw_error("Second delimiter could not be found in range for find and slice"); return;}
+            if(to==UINT32_MAX) {to = col.length();}
             if(from>to) {throw_error("Invalid range for find and slice: ",from,"->",to); return;}
             from+=section_width;
             if(from>to) {from=to;}

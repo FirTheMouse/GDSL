@@ -41,6 +41,24 @@ namespace Acorn {
 
         Stage& recompiling_handlers = reg_stage("recompiling"); 
 
+
+        Stage& help_handlers = reg_stage("helping"); 
+        map<std::string,std::string> help_messages;
+        bool help_modifies_source = false;
+        bool help_prints = true;
+        void resolve_help_message(Context& ctx, const std::string& msg){
+            if(help_prints) {print(msg);}
+            if(help_modifies_source){ctx.source() = msg;}
+        }
+        bool add_help_handler(uint32_t id, Handler help_handler) {
+            help_handlers[id] = help_handler;
+            return true;
+        }
+        bool add_help_message(const std::string& key, const std::string& msg) {
+            help_messages[key] = msg;
+            return true;
+        }
+
         //For my sanity
         string resolve_string_ticket(Node n) {
             if(is_live(n.value())) {
@@ -203,7 +221,7 @@ namespace Acorn {
             keywords.put(name,type);
         }
 
-        uint32_t add_function(const std::string& f, Handler x_handler, uint32_t size, uint32_t return_type) {
+        uint32_t add_function(const std::string& f, Handler x_handler, uint32_t size, uint32_t return_type, std::string help_string = "") {
             uint32_t id = reg_id(f);
             keywords.put(f,id);
             if(return_type!=0) {
@@ -217,10 +235,15 @@ namespace Acorn {
                 associated_values.put(id,val);
             }
             x_handlers[id] = x_handler;
+            if(!help_string.empty()) {
+                help_handlers[id] = [this,help_string](Context& ctx){
+                    resolve_help_message(ctx,help_string);
+                };
+            }
             return id;
         }
         uint32_t add_function(const std::string& f, Handler x_handler, uint32_t return_type) {return add_function(f,x_handler,size_of(return_type),return_type);}
-        uint32_t add_function(const std::string& f, Handler x_handler) {return add_function(f,x_handler,0,0);}
+        uint32_t add_function(const std::string& f, Handler x_handler, std::string help_string = "") {return add_function(f,x_handler,0,0,help_string);}
         void also_called(const std::string& alias, const std::string& f) {
             if(keywords.hasKey(f)) {
                 keywords.put(alias,keywords.get(f));
@@ -951,7 +974,7 @@ namespace Acorn {
                 Node right = ctx.result()[ctx.index()+1];
                 if(right.type()==lbrace_id) {
                     if(!ctx.node().children().empty()) {
-                        if(ctx.node().children().last().type()==capture_id) { //<- add a registry for this later
+                        if(ctx.node().type()==dot_id||ctx.node().children().last().type()==capture_id) { //<- add a registry for this later
                             ctx.node().children().last().children() << ctx.result().take(ctx.index()+1);
                             return;
                         }
@@ -3015,7 +3038,7 @@ namespace Acorn {
 
         uint32_t print_id = add_function("print",[this](Context& ctx){ 
             print(children_to_string(ctx));
-        });
+        },"void print(...)\n    used to output text, it will convert anything inside it into a string form before displaying.");
         uint32_t return_id = make_tokenized_keyword("return");
         uint32_t stageprint_id = add_function("stageprint",[this](Context& ctx){ 
             print("[",active_stage->label,"] ",children_to_string(ctx));
@@ -3363,6 +3386,36 @@ namespace Acorn {
             x_handlers[scope_id] = [this](Context& ctx){ //For scopes
                 standard_sub_process(ctx);
             };
+
+            help_handlers.default_function = [this](Context& ctx){
+                invoke_in(x_handlers,ctx);
+                if(help_handlers.has(ctx.node().type())) {
+                    invoke_in(help_handlers,ctx);
+                } else if(is_live(ctx.node().value())){
+                    if(ctx.node().value().type()==string_id) {
+                        std::string str = ctx.node().getString().to_std();
+                        std::string fallback = "No help entry found for "+str;                    
+                        resolve_help_message(ctx,help_messages.getOrDefault(str,fallback));
+                    } else if(ctx.node().value().type()==int_id) {
+                        uint32_t page = ctx.node().getInt();
+                        std::string msg = "PAGE "+std::to_string(page)+":";
+                        switch(page) {
+                            case 0:
+                                msg+="\n    help: try this out!";
+                                msg+="\n    acorn: more about the memory model";
+                            break;
+                            default: msg=" INVALID PAGE";
+                        }
+                        resolve_help_message(ctx,msg);
+                    } else {
+                        resolve_help_message(ctx,"No help exists behaviour for following:\n"+node_to_string(ctx.node()));
+                    }
+                } else {
+                    resolve_help_message(ctx,"No help exists behaviour for following:\n"+node_to_string(ctx.node()));
+                }
+            };
+            add_help_message("help","Try calling help on diffrent things, you can also use strings for entries like this. Try help(0) to see a list.");
+            add_help_message("acorn","The acorn memory model is based around columar memory called Cols adressed by Ptrs.");
 
             t_handlers[root_id] = [this](Context& ctx){
                 if(is_live(ctx.node().node_table_ptr())) {

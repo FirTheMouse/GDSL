@@ -160,6 +160,15 @@ namespace Acorn {
             fire_quals(ctx,ctx.node().children()[0].value());
         });
 
+        add_function("add_help_message",[this](Context& ctx){
+            standard_sub_process(ctx);
+            add_help_message(ctx.node().getString(0).to_std(),ctx.node().getString(1).to_std());
+        },"void add_help_message(string lookup, string message)\n   adds a help message accessible via help(lookup)");
+        add_function("resolve_help_message",[this](Context& ctx){
+            standard_sub_process(ctx);
+            resolve_help_message(ctx,ctx.node().getString(0).to_std());
+        },"void resolve_help_message(string message)\n  prints or puts the help message into source depending on how things are configured");
+
         add_function("make_weak",[this](Context& ctx){
             standard_sub_process(ctx);
             ctx.node().value().type(ctx.node().c0().value().type());

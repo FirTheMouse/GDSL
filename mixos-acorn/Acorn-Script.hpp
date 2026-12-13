@@ -3048,6 +3048,14 @@ namespace Acorn {
                     }
                 }
                 g_ptr<Stage> stage = stages.get(stage_name);
+                if(stage_name=="helping") {
+                    if(ctx.node().children().length()>0) {
+                        ctx.node(ctx.node().c0());
+                    }
+                    stage->run(ctx.node().type())(ctx);
+                    return;
+                }
+
                 standard_sub_process(ctx);
                 Node left = ctx.node().children()[0];
                 if(left.value().type()==node_id) {
@@ -3058,7 +3066,7 @@ namespace Acorn {
                     type = ctx.node().getInt(1);
                 }
                 ctx.node(left);
-                //print("Invoking ",node_basic_info(ctx.node())," in ",stage->label," as ",labels[type]);
+                // print("Invoking ",node_basic_info(ctx.node())," in ",stage->label," as ",labels[type]);
                 stage->run(type)(ctx);
             };
         }

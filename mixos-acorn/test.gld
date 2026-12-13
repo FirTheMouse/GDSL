@@ -1,3 +1,11 @@
-TObject ar = {A:1, B:"Hello"}; print(ar);
-TObject an = {1, "Hello"}; print(an);
+##
+"labels" { in helping { resolve_help_message(
+"string labels(int id)
+   Returns the label associated with a registered numeric ID.
+   For example, labels(ctx.node.type) in a stage handler."
+);}}
+##
 
+help(add_help_message);
+help(print);
+help(labels);

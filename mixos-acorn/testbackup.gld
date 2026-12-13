@@ -301,3 +301,115 @@ print(`"wub"==="x" (false): `,"wub"==="x");
     print(`[[1,2],[3,4]]===[[5,6]] (false): `,[[1,2],[3,4]]===[[5,6]]);
     print(`[[1,2],[3,4],[5,6]]===[[3,4],[5,6]] (true): `,[[1,2],[3,4],[5,6]]===[[3,4],[5,6]]);
     print(`[[1,2],[3,4],[5,6]]===[[1,2],[5,6]] (false): `,[[1,2],[3,4],[5,6]]===[[1,2],[5,6]]);
+
+    [:] Random test thingy
+
+      
+    bool inspect_comp(int comp) {
+        if(comp==1){
+            if(randi(1,10)==1){
+                return false;
+            } else {
+                return true;
+            }
+        } else if(randi(1,100)<=5){
+            return true;
+        }
+        return false;
+    }
+
+    int mode = -1;
+    int money = 0;
+    void decide_comp(int comp) {
+        bool r1 = inspect_comp(comp);
+        if(r1&&mode<2) {
+            if(comp!=1) {money-=1;}
+            return;
+        }
+        bool r2 = inspect_comp(comp);
+        if(r2&&mode==1) {
+            if(comp!=1) {money-=1;}
+            return;
+        }
+        if(mode==2&&r1&&r2) {
+            if(comp!=1) {money-=1;}
+            return;
+        }
+        if(comp==1) {money-=20;}
+        else {money+=5;}
+    }
+    int batch_size = 1;
+    repeat(9) {
+        mode++;
+        mode = mode%3;
+        if(mode==0) {batch_size*=10;}
+        money = 0;
+        print("==TRIAL MODE ",mode," BATCH ",batch_size,"==");
+        Collection int a; a.clear;
+        Collection int b; b.clear;
+        repeat(6*batch_size) {
+            repeat(9) {a.push(randi(1,100));}
+            b.push(randi(1,10));
+        }
+        a.do(comp=>{decide_comp(comp);});
+        b.do(comp=>{decide_comp(comp);});
+        print("Money: ",money);
+    }
+
+
+    // repeat(5) {
+    //     print("==TRIAL==");
+    //     Collection int a; a.clear;
+    //     Collection int b; b.clear;
+    //     repeat(60) {
+    //         repeat(9) {a.push(randi(0,99));}
+    //         b.push(randi(0,99));
+    //     }
+    //     int a_def = 0; int a_mis = 0; int a_false = 0;
+    //     a.do(i=>{if(i==0){if(randi(0,99)<90){a_def++}else{a_false++;}}else if(randi(0,99)<5){a_mis++;}});
+    //     int b_def = 0; int b_mis = 0; int b_false = 0;
+    //     b.do(i=>{if(i<10){if(randi(0,99)<90){b_def++}else{b_false++;}}else if(randi(0,99)<5){b_mis++;}});
+    //     print("A: ",a.length," DEF: ",a_def," MIS: ",a_mis," T: ",a_def+a_mis," F: ",a_false);
+    //     print("B: ",b.length,"  DEF: ",b_def," MIS: ",b_mis," T: ",b_def+b_mis," F: ",b_false);
+    // }
+
+[:] cellkey tests
+
+ColColCol sub = usubunits.add("savetest.gsu");
+    ColCol places = sub.add("Locations");
+    Ptr grubs = places.add(int,"Grubs");
+    grubs.put("Grub",1); grubs.put("Wub",3);
+    ColCol common = sub.add("Common");
+    Ptr nubs = common.add(int,"Nubs");
+    nubs.put(&grubs.get(0),9);
+    nubs.put(&grubs.get(1),12);
+
+    setsidx(nubs,1);
+    print(nubs.cellkey);
+
+    grubs.put(&nubs.get(1),19);
+    grubs.put(13,19);
+    for(int i=0;i<4;i++) {
+        setsidx(grubs,i);
+        DEBUG_NODE_X(grubs.cellkey);
+        if(i<3) {
+            print_col(grubs.cellkey);
+        } else {
+            print_col(&grubs.cellkey);
+        }
+    }
+
+    setsidx(grubs,1);
+    grubs.cellkey(&grubs.get(1));
+    setsidx(grubs,2);
+    grubs.cellkey(9);
+    print("==SECOND==");
+        for(int i=0;i<4;i++) {
+        setsidx(grubs,i);
+        DEBUG_NODE_X(grubs.cellkey);
+        if(i<2) {
+            print_col(grubs.cellkey);
+        } else {
+            print_col(&grubs.cellkey);
+        }
+    }

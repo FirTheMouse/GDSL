@@ -23,51 +23,59 @@ namespace Acorn {
         uint32_t children_count = node.children().length();
         if(children_count==0) {return;}
 
-        Col& to = resolve_to_col(push_to);
-        if(to.element_size==0) {
-            throw_error("YAPA:init Unable to initlize into a column with element size of 0");
-            return;
-        }
-        if(is_ptr_alias(to.tag)) {
-            while(to.length()>children_count) {
-                Ptr popped;
-                to.pop(&popped);
-                if(is_owning(popped)) {
-                    recycle(popped);
-                }
-            }   
-        } else {
-            to.erase();
-        }
-        to.QCol::push_default((children_count*to.element_size)-to.size);
+        resize_col(push_to,children_count);
+
+        // Col& to = resolve_to_col(push_to);
+        // if(to.element_size==0) {
+        //     throw_error("YAPA:init Unable to initlize into a column with element size of 0");
+        //     return;
+        // }
+        // if(is_ptr_alias(to.tag)) {
+        //     while(to.length()>children_count) {
+        //         Ptr popped;
+        //         to.pop(&popped);
+        //         if(is_owning(popped)) {
+        //             recycle(popped);
+        //         }
+        //     }   
+        // } else {
+        //     to.erase();
+        // }
+        // to.QCol::push_default((children_count*to.element_size)-to.size);
         for(uint32_t i=0;i<node.children().length();i++) {
             Node prop = node.children()[i];  
             Node c = prop; 
-            Ptr label = deadptr;
+            uint32_t labelsize = 0;
+            uint32_t labellookup_type = 0;
+            void* labeldata = nullptr;
+            uint32_t label_assignto = 0;
+            Ptr normalized;
             if(c.type()==init_property_id) {
-                if(is_live(prop.left().value())&&prop.left().value().type()==string_id){label = prop.left().getPtr();} else {label = prop.left().name_ptr();}
+                labeldata = YAPA_key_data(prop.left(),labelsize,labellookup_type);
+                if(is_immutable_ptr_alias(labellookup_type)) {normalized = *(Ptr*)labeldata; normalized.normalize(); labeldata = &normalized;}
+                if(labellookup_type==identifier_id) {labellookup_type=string_id;}
                 c = prop.right();
             } 
             CHECK_ERROR("Error while initilizing YAPA prop ",node_basic_info_with_children_and_position(prop));
             Ptr dataptr;
             if(is_indirect) {
-                if(is_live(label)) {
-                    Col& labelcol = resolve_to_col(label);
-                    if(!resolve_to_col(push_to).hasKey(labelcol.storage,labelcol.length())) {
-                        resolve_to_col(push_to).addcell(i,resolve_to_col(label).storage,resolve_to_col(label).length(),string_id);
+                if(labeldata) {
+                    if(!resolve_to_col(push_to).hasKey(labeldata,labelsize)) {
+                        label_assignto = i;
                         dataptr = *(Ptr*)resolve_to_col(push_to).get(i);
                         if(!is_owning(dataptr)) {
                             dataptr = get_ticket(push_to,1,duck_id);
                             resolve_to_col(push_to).set(i,(void*)&dataptr);
                         }
                     } else {
-                        Ptr& oldptr = *(Ptr*)resolve_to_col(push_to).get(labelcol.storage,labelcol.length());
+                        Ptr& oldptr = *(Ptr*)resolve_to_col(push_to).get(labeldata,labelsize);
                         if(!is_owning(oldptr)) {
                             dataptr = get_ticket(push_to,1,duck_id);
                             oldptr = dataptr;
                         } else {
                             dataptr = oldptr;
                         }
+                        labeldata = nullptr;
                     }
                 } else {
                     dataptr = *(Ptr*)resolve_to_col(push_to).get(i);
@@ -79,12 +87,12 @@ namespace Acorn {
             } else {
                 dataptr = push_to;
                 dataptr.sidx = i;
-                if(is_live(label)) {
-                    Col& labelcol = resolve_to_col(label);
-                    if(!resolve_to_col(push_to).hasKey(labelcol.storage,labelcol.length())) {
-                        resolve_to_col(push_to).addcell(dataptr.sidx,resolve_to_col(label).storage,resolve_to_col(label).length(),string_id);
+                if(labeldata) {
+                    if(!resolve_to_col(push_to).hasKey(labeldata,labelsize)) {
+                        label_assignto = dataptr.sidx;
                     } else {
-                        dataptr.sidx = resolve_to_col(push_to).getidx(labelcol.storage,labelcol.length());
+                        dataptr.sidx = resolve_to_col(push_to).getidx(labeldata,labelsize);
+                        labeldata = nullptr;
                     }
                 }
             }
@@ -96,6 +104,9 @@ namespace Acorn {
             // print("----");
             assign(dataptr,c.value().data_ptr(),0,c.value().type());
             CHECK_ERROR("Error while assigning inital YAPA prop ",Ptr_as_string(prop),": ",node_basic_info_with_children_and_position(prop));
+            if(labeldata) { //Label assignment happens here because resize_col when changing esize in assign erases cells.
+                resolve_to_col(push_to).addcell(label_assignto,labeldata,labelsize,labellookup_type);
+            }
         }
     };
 
@@ -132,7 +143,12 @@ namespace Acorn {
             index = col.length();
             if(is_indirect) {
                 Ptr ticket = get_ticket(ptr,0,duck_id);
-                resolve_YAPA_ptr(ptr,YAPA_level).push((void*)&ticket);
+                Col& res = resolve_YAPA_ptr(ptr,YAPA_level);
+                if(res.element_size!=sizeof(Ptr)) {
+                    throw_error("Bad alias, treating ",Ptr_as_string(ptr)," as if it refred to a level 1 indirect YAPA");
+                } else {
+                    res.push((void*)&ticket);
+                }
             } else {
                 resolve_YAPA_ptr(ptr,YAPA_level).push_default();
                 p = ptr;
@@ -164,24 +180,11 @@ namespace Acorn {
 
         Node key = key_on_right?ctx.node().right():ctx.node().right().c0();
 
-        void* data = nullptr;
         uint32_t size = 0;
         uint32_t lookup_type = 0;
-        if(is_live(key.value())&&key.value().type()!=0) {
-            lookup_type = key.value().type();
-            if(is_mutable_ptr_alias(lookup_type)) {
-                Col& ccol = resolve_to_col(key.getPtr());
-                data = ccol.storage;
-                size = ccol.size;
-            } else {
-                data = key.value().get();
-                size = key.value().size();
-            }
-        } else {
-            data = key.name().col().storage;
-            size = key.name().length();
-            lookup_type = identifier_id;
-        }
+        void* data = YAPA_key_data(key,size,lookup_type);
+        Ptr normalized;
+        if(is_immutable_ptr_alias(lookup_type)) {normalized = *(Ptr*)data; normalized.normalize(); data = &normalized;}
         if(use_indexes&&lookup_type==int_id) {
             if(!is_live(key.value())) {throw_error(labels[id]+" get, key has a dead value",Ptr_as_string(ptr)); ptr.specialization = _DEADSPEC; return;}
             int index = key.getInt();
@@ -454,24 +457,11 @@ namespace Acorn {
             Col& col = resolve_YAPA_ptr(ptr,YAPA_level);
 
             Node key = key_on_right?ctx.node().right():ctx.node().right().c0();
-            void* data = nullptr;
             uint32_t size = 0;
             uint32_t lookup_type = 0;
-            if(is_live(key.value())&&key.value().type()!=0) {
-                lookup_type = key.value().type();
-                if(is_mutable_ptr_alias(lookup_type)) {
-                    Col& ccol = resolve_to_col(key.getPtr());
-                    data = ccol.storage;
-                    size = ccol.size;
-                } else {
-                    data = key.value().get();
-                    size = key.value().size();
-                }
-            } else {
-                data = key.name().col().storage;
-                size = key.name().length();
-                lookup_type = identifier_id;
-            }
+            void* data = YAPA_key_data(key,size,lookup_type);
+            Ptr normalized;
+            if(is_immutable_ptr_alias(lookup_type)) {normalized = *(Ptr*)data; normalized.normalize(); data = &normalized;}
             bool has_thing = col.hasKey(data,size);
             ctx.node().value().set((void*)&has_thing);
         };
@@ -509,24 +499,10 @@ namespace Acorn {
             Col& col = resolve_YAPA_ptr(ptr,YAPA_level);
 
             Node key = ctx.node().right().c0();
-            void* data = nullptr;
             uint32_t size = 0;
             uint32_t lookup_type = 0;
-            if(is_live(key.value())&&key.value().type()!=0) {
-                lookup_type = key.value().type();
-                if(is_mutable_ptr_alias(lookup_type)) {
-                    Col& ccol = resolve_to_col(key.getPtr());
-                    data = ccol.storage;
-                    size = ccol.size;
-                } else {
-                    data = key.value().get();
-                    size = key.value().size();
-                }
-            } else {
-                data = key.name().col().storage;
-                size = key.name().length();
-                lookup_type = identifier_id;
-            }
+            void* data = YAPA_key_data(key,size,lookup_type);
+            if(lookup_type==identifier_id) {lookup_type=string_id;}
 
             Value rv = ctx.node().right().c1().value();
             if(col.tag!=rv.type()&&!(col.empty()||col.tag==duck_id||col.tag==0||(is_mutable_ptr_alias(id)&&is_mutable_ptr_alias(rv.type())))) {
@@ -536,6 +512,8 @@ namespace Acorn {
             } else {
                 ptr.sidx = col.length();
                 col.push_default();
+                Ptr normalized;
+                if(is_immutable_ptr_alias(lookup_type)) {normalized = *(Ptr*)data; normalized.normalize(); data = &normalized;}
                 col.addcell(ptr.sidx,data,size,lookup_type);
                 assign(ptr,rv.data_ptr(),0,rv.type());
             }
@@ -706,12 +684,71 @@ namespace Acorn {
             string label = ctx.node().right().getString(0);
             Col& cellcol = resolve_YAPA_ptr(p,YAPA_level);
             CHECK_ERROR("Unable to resolve some elmenets of celllabel, label pooltag or cellcol");
+            
             CCol* cellptr = cellcol.cells.find_cell(p.sidx);
             if(cellptr) {
-                uint32_t cellidx = derive_offset(&cellcol.cells.get(0),cellptr,sizeof(CCol));
-                cellcol.cells.removeAt(cellidx);
+                uint32_t pos = cellcol.cells.find_cell_idx(p.sidx);
+                cellcol.cells.removeAt(pos);
             }
             cellcol.addcell(p.sidx,label.col().storage,label.length(),string_id);
+            ctx.node().value().set((void*)&p);
+        });
+
+
+        overload_type(id,".'cellkey'",label+"_CELLKEY",make_global_value(duck_id,0),[this,id,YAPA_level](Context& ctx){
+            if(YAPA_sub_process(ctx,id)) return;
+            Ptr p = ctx.node().getPtr(0);
+            Col& cellcol = resolve_YAPA_ptr(p,YAPA_level);
+            CCol* cell = cellcol.cells.find_cell(p[YAPA_level]);
+            if(cell) {
+                if(cell->tag==0) {
+                    throw_error("Unable to get ",labels[id]," cellkey because cell has no tag");
+                    return;
+                } else {
+                    Col& dcol = ctx.node().value().data_col();
+                    if(dcol.tag!=cell->tag) {
+                        uint32_t esize = size_of(cell->tag);
+                        CHECK_ERROR("No size found for tag in ",labels[id]," cellkey");
+                        sync_col(ctx.node().value().data_ptr(),cell->tag,esize);
+                        
+                        if(cell->tag==string_id) {
+                            resolve_string_ticket(ctx.node());
+                        } else if(is_mutable_ptr_alias(cell->tag)) { 
+                            //Unsuppourted for now, because we wouldn't know what the retrived subtype is
+                            //For instance the tag might be collection but collection of what?
+                            //resolve_ticket(ctx.node(),???,???);
+                        }
+                    }
+                    if(is_mutable_ptr_alias(cell->tag)) {
+                        resize_col(ctx.node().getPtr(),cell->size); //<- would normally divide by an esize but since this is only valid for strings this works
+                        resolve_to_col(ctx.node().getPtr()).qset(0,cell->storage,cell->size);
+                    } else {
+                        ctx.node().value().set(cell->storage);
+                    }
+                }
+            } else {
+                resize_col(ctx.node().value().data_ptr(),0);
+                ctx.node().value().type(duck_id); ctx.node().value().size(0);
+            }
+            sync_value(ctx);
+        });
+        overload_type(id,".'cellkey'(any)",label+"_CELLKEY_SET",make_global_value(id,sizeof(Ptr)),[this,id,YAPA_level](Context& ctx){
+            if(YAPA_sub_process(ctx,id)) return;
+            Ptr p = ctx.node().getPtr(0);
+            Col& cellcol = resolve_YAPA_ptr(p,YAPA_level);
+            CCol* cell = cellcol.cells.find_cell(p[YAPA_level]);
+
+            Node key = ctx.node().right().c0();
+            uint32_t size = 0;
+            uint32_t lookup_type = 0;
+            void* data = YAPA_key_data(key,size,lookup_type);
+            Ptr normalized;
+            if(is_immutable_ptr_alias(lookup_type)) {normalized = *(Ptr*)data; normalized.normalize(); data = &normalized;}
+            if(cell) {
+                uint32_t pos = cellcol.cells.find_cell_idx(p[YAPA_level]);
+                cellcol.cells.removeAt(pos);
+            }
+            cellcol.addcell(p[YAPA_level],data,size,lookup_type);
             ctx.node().value().set((void*)&p);
         });
 
@@ -733,8 +770,11 @@ namespace Acorn {
             Ptr p = ctx.node().getPtr(0);
             CHECK_ERROR("Left arg of remove is invalid");
             Col& col = resolve_YAPA_ptr(p,YAPA_level);
-            if(is_indirect) {
-                recycle(*(Ptr*)resolve_ptr(p));
+            if(is_indirect||is_ptr_alias(resolve_to_col(p).tag)) {
+                Ptr tpr = *(Ptr*)resolve_ptr(p);
+                if(is_owning(tpr)) {
+                    recycle(tpr);
+                }
             }
             col.removeAt(p.sidx);
         });
@@ -744,8 +784,11 @@ namespace Acorn {
             CHECK_ERROR("Left arg of remove is invalid");
             p.sidx = ctx.node().right().getInt(0);
             Col& col = resolve_YAPA_ptr(p,YAPA_level);
-            if(is_indirect) {
-                recycle(*(Ptr*)resolve_ptr(p));
+            if(is_indirect||is_ptr_alias(resolve_to_col(p).tag)) {
+                Ptr tpr = *(Ptr*)resolve_ptr(p);
+                if(is_owning(tpr)) {
+                    recycle(tpr);
+                }
             }
             col.removeAt(p.sidx);
         });
@@ -1288,14 +1331,26 @@ namespace Acorn {
             Node body = ctx.node().right().c1().scope();
 
             Node element = arg.c0();
+            Node index = deadptr;
+            if(arg.children().length()>1) {index=arg.c1();}
             if(element.value().type()==duck_id) {
                 element.value().retype(id,sizeof(Ptr));
+            }
+
+            uint32_t  i = 0;
+            uint32_t* i_ptr = &i;;
+            if(is_live(index)) {
+                if(index.value().type()==duck_id) {
+                    index.value().retype(int_id,size_of(int_id));
+                    index.value().set((void*)&i);
+                }
+                i_ptr = (uint32_t*)index.value().get();
+                *i_ptr = 0;
             }
             Ptr out = resolve_ticket(element,esize,tag);
             CHECK_ERROR("Failure resolving split argument ticket");
         
             uint32_t last = 0;
-            uint32_t index = 0;
             while(last<len) {
                 uint32_t width = 0;
                 uint32_t at = find(lp,rp,last,0,&width);
@@ -1320,14 +1375,14 @@ namespace Acorn {
                             ctx.state(result);//And propagate up
                         } 
                         if(kind == 2) {break;} //Otherwise break away
-                        index++;
+                        (*i_ptr)++;
                         continue;
                     } else { //If it's a return, pass it up
                         ctx.state(result);
                         break;
                     }
                 }
-                index++;
+                (*i_ptr)++;
                 if(finished) break;
             }
             ctx.node().value().set((void*)&ptr);
@@ -1339,12 +1394,22 @@ namespace Acorn {
             Ptr ptr = ctx.node().getPtr(0);
             CHECK_ERROR("Invalid Ptr for "+labels[id]+" subsect");
             Col& col = resolve_YAPA_ptr(ptr,YAPA_level);
+            uint32_t len = col.length();
+            Ptr ticket = resolve_ticket(ctx.node(),col.element_size,col.tag);
             uint32_t from = ctx.node().right().getInt(0);
+            if(from>len) {throw_error("Subsect from ",from," out of bounds for len ",len); resize_col(ticket,0);return;}
             uint32_t to = col.length();
+            if(to==UINT32_MAX){resize_col(ticket,0); return;}
             if(ctx.node().right().children().length()>1) {
-                to = from+ctx.node().right().getInt(1);
+                uint32_t count = ctx.node().right().getInt(1);
+                if(count>len-from) {
+                    throw_error("Subsect count ",count," out of bounds when combined with from ",from," for len ",len);
+                    resize_col(ticket,0);
+                    return;
+                }
+                to = from+count;
             }
-            assign_range(resolve_ticket(ctx.node(),col.element_size,col.tag),ptr,from,to);
+            assign_range(ticket,ptr,from,to);
         });
         overload_type(id,list<std::string>{".'slice'(any,any)"},label+"_SLICE",make_global_value(id,sizeof(Ptr)),[this,id,YAPA_level](Context& ctx){
             if(YAPA_sub_process(ctx,id)) return;

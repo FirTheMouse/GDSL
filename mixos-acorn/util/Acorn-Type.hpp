@@ -59,6 +59,16 @@ namespace Acorn {
         #define CHECK_ERROR(...)
     #endif
 
+    inline uint32_t undefined_id = 0;
+    inline uint32_t stages_id = 1;
+    inline uint32_t ptr_id = 2; inline uint32_t prefix_ptr_id = 3; inline uint32_t suffix_ptr_id = 4;
+    inline uint32_t string_id = 5; inline uint32_t prefix_string_id = 6; inline uint32_t suffix_string_id = 7;
+    inline uint32_t int_id = 8; inline uint32_t prefix_int_id = 9; inline uint32_t suffix_int_id = 10;
+    inline uint32_t float_id = 11; inline uint32_t prefix_float_id = 12; inline uint32_t suffix_float_id = 13;
+    inline uint32_t bool_id = 14; inline uint32_t prefix_bool_id = 15; inline uint32_t suffix_bool_id = 16;
+    inline uint32_t char_id = 17; inline uint32_t prefix_char_id = 18; inline uint32_t suffix_char_id = 19;
+    inline uint32_t duck_id = 20; inline uint32_t prefix_duck_id = 21; inline uint32_t suffix_duck_id = 22;
+
     inline uint32_t mix32_final(uint32_t x) {
         x ^= x >> 16;
         x *= 0x85ebca6bU;
@@ -240,10 +250,27 @@ namespace Acorn {
         uint32_t sidx;
 
         inline bool operator==(const Ptr& other) const {
-            return pool == other.pool && idx == other.idx && sidx == other.sidx && 
-                unit == other.unit && subunit == other.subunit &&
-                cachelevel == other.cachelevel && gen == other.gen &&
-                (cachelevel == 0 ? (zone == other.zone && region == other.region) : (cache == other.cache));
+            if(cachelevel != other.cachelevel) return false;
+            if(cachelevel != 0 && cache != other.cache) return false;
+            if(specialization==0&&other.specialization!=0) {return false;}
+            switch(cachelevel) {
+                case 0:
+                    if(region != other.region || zone != other.zone || unit != other.unit) return false;
+                    [[fallthrough]];
+                case 4:
+                    if(subunit != other.subunit) return false;
+                    [[fallthrough]];
+                case 3:
+                    if(pool != other.pool) return false;
+                    [[fallthrough]];
+                case 2:
+                    if(idx != other.idx) return false;
+                    [[fallthrough]];
+                case 1:
+                    return sidx == other.sidx;
+                default:
+                    return false;
+            }
         }
         inline bool operator!=(const Ptr& other) const {return !(*this == other);}
         inline uint32_t& operator[](uint32_t field) {
@@ -261,6 +288,17 @@ namespace Acorn {
         }
         inline Ptr& make_owning() {if(specialization==1){specialization=2;} return *this;}
         inline Ptr& make_weak() {if(specialization==2){specialization=1;} return *this;}
+
+        inline void normalize() {
+            if(specialization!=0){specialization = 1;}
+            if(cachelevel>0) {
+                if(cachelevel > 0) {
+                    for(uint8_t i=cachelevel+1;i<=5;i++) {
+                        (*this)[i] = 0;
+                    }
+                }
+            }
+        }
     };
     static_assert(sizeof(Ptr)==32," Size of Ptr must be 32 for cross platform");
 
@@ -713,25 +751,28 @@ namespace Acorn {
         }
         bool empty() const {return size==0;}
 
-
-        void grow() {
+        void rehash(uint32_t new_capacity) {
             uint32_t old_capacity = capacity;
-            uint32_t new_capacity = (capacity==0?4:capacity*2);
             uint8_t* oldPtr = storage;
             uint8_t* newPtr = new uint8_t[new_capacity*sizeof(CCol)];
             memset(newPtr,0,new_capacity*sizeof(CCol));
             storage = newPtr;
             capacity = new_capacity;
             size = 0;
-            for(int i=0;i<old_capacity;i++) {
-                CCol& c = *(CCol*)(oldPtr+(i*sizeof(CCol)));
+            for(uint32_t i=0;i<old_capacity;i++) {
+                CCol& c = *(CCol*)(oldPtr+i*sizeof(CCol));
                 if(c.storage) {
                     scan_for_slot(std::move(c));
-                }   
+                }
             }
             delete[] oldPtr;
         }
-
+        void rehash() {
+            rehash(capacity);
+        }
+        void grow() {
+            rehash(capacity==0?4:capacity*2);
+        }
         //Home = desired location in storage
         //Pos = current location in storage
         inline uint32_t cell_distance_from_home(uint32_t hash, uint32_t pos) {
@@ -854,14 +895,18 @@ namespace Acorn {
             }
             if(!found) {return;} //Nothing corresponding to the index was found so return early
             uint32_t traversed = 0;
-            get(pos).~CCol();
+            // get(pos).~CCol();   
+            get(pos) = CCol{};
             size--;
             while(traversed<capacity) {
                 uint32_t next_pos = (pos+1)%capacity;
                 CCol& next = get(next_pos);
                 if(!next.storage||cell_distance_from_home(next.hash, next_pos)==0) {return;}
-                memcpy(&storage[pos*sizeof(CCol)],(void*)&next,sizeof(CCol));
-                memset(&storage[next_pos*sizeof(CCol)],0,sizeof(CCol));
+                // memcpy(&storage[pos*sizeof(CCol)],(void*)&next,sizeof(CCol));
+                // memset(&storage[next_pos*sizeof(CCol)],0,sizeof(CCol));
+                get(pos) = std::move(next);
+                next = CCol{};
+
                 traversed++;
                 pos = next_pos;
             }
@@ -872,14 +917,18 @@ namespace Acorn {
 
         void removeAt(uint32_t pos) {
             uint32_t traversed = 0;
-            get(pos).~CCol();       
+            // get(pos).~CCol();       
+            get(pos) = CCol{};
             size--;     
             while(traversed<capacity) {
                 uint32_t next_pos = (pos+1)%capacity;
                 CCol& next = get(next_pos);
                 if(!next.storage||cell_distance_from_home(next.hash, next_pos)==0) {return;}
-                memcpy(&storage[pos*sizeof(CCol)],(void*)&next,sizeof(CCol));
-                memset(&storage[next_pos*sizeof(CCol)],0,sizeof(CCol));
+                // memcpy(&storage[pos*sizeof(CCol)],(void*)&next,sizeof(CCol));
+                // memset(&storage[next_pos*sizeof(CCol)],0,sizeof(CCol));
+                get(pos) = std::move(next);
+                next = CCol{};
+                
                 traversed++;
                 pos = next_pos;
             }
@@ -905,7 +954,7 @@ namespace Acorn {
 
         list<CCol*> cells() {
             list<CCol*> to_return;
-            for(int i=0;i<length();i++) {
+            for(uint32_t i=0;i<capacity;i++) {
                 CCol& cell = get(i);
                 if(cell.storage) {
                     to_return.push(&cell);
@@ -915,6 +964,16 @@ namespace Acorn {
                 return a->index < b->index;
             });
             return to_return;
+        }
+
+        uint32_t first_tag() {
+            for(uint32_t i=0;i<capacity;i++) {
+                CCol& cell = get(i);
+                if(cell.storage) {
+                    return cell.tag;
+                }
+            }
+            return 0;
         }
     };
 
@@ -1086,14 +1145,14 @@ namespace Acorn {
             else return get(idx);
         }
 
-        void put(const std::string& str, const void* element, uint32_t tag = 0) {qput(element,str.data(),str.length(),tag);}
+        void put(const std::string& str, const void* element, uint32_t tag = 0) {if(tag==0) {tag=string_id;} qput(element,str.data(),str.length(),tag);}
         void* get(const std::string& str) {return get(str.data(), str.length());}
         bool hasKey(const std::string& str) {return hasKey(str.data(), str.length());}
         void put(uint64_t u64, const void* element, uint32_t tag = 0) {qput(element,(void*)&u64,8,tag);}
         void* get(uint64_t u64) {return get((void*)&u64, 8);}
         bool hasKey(uint64_t u64) {return hasKey((void*)&u64, 8);}
         bool hasKey(uint32_t u32) {return hasKey((void*)&u32, 4);}
-        void put(Ptr p, const void* element, uint32_t tag = 0) {qput(element, (void*)&p, sizeof(Ptr), tag);}
+        void put(Ptr p, const void* element, uint32_t tag = 0) {if(tag==0) {tag=ptr_id;} qput(element, (void*)&p, sizeof(Ptr), tag);}
         void* get(Ptr p) {return get((void*)&p, sizeof(Ptr));}
         bool hasKey(Ptr p) {return hasKey((void*)&p, sizeof(Ptr));}
 
@@ -1138,6 +1197,10 @@ namespace Acorn {
 
         inline list<CCol*> allCells() {
             return cells.cells();
+        }
+        uint32_t cell_tag() {
+            if(cells.empty()) {return 0;}
+            return cells.first_tag();
         }
 
         bool try_lock(double wait_for = 0.0) {

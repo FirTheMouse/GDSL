@@ -188,7 +188,7 @@ namespace Acorn {
             Ptr p(std::stoi(l[0]),std::stoi(l[1]),std::stoi(l[2]),std::stoi(l[3]));
             p.cachelevel = 4;
             return p;
-        } else if(l.length()==5) {
+        } else if(l.length()>=5) {
             Ptr p(std::stoi(l[0]),std::stoi(l[1]),std::stoi(l[2]),std::stoi(l[3]),std::stoi(l[4]));
             p.cachelevel = 5;
             return p;
@@ -228,11 +228,6 @@ namespace Acorn {
 
     inline ColColCol& global = init_first_unit();
 
-
-    inline uint32_t undefined_id = 0;
-    inline uint32_t stages_id = 1;
-    inline uint32_t ptr_id = 2; inline uint32_t prefix_ptr_id = 3; inline uint32_t suffix_ptr_id = 4;
-    // inline uint32_t string_id = 5; inline uint32_t prefix_string_id = 6; inline uint32_t suffix_string_id = 7;
 
     static inline ColColCol col3_ref;
     static inline PtrColColCol pcol3_ref;
@@ -439,7 +434,7 @@ namespace Acorn {
     inline uint32_t typedata_type_id = add_type();
     inline void global_add_typedata(Col& type, uint32_t tag, uint32_t size) {
         Ptr typedata(&global,typedata_type_id,create_column(global[typedata_type_id],size,tag),0);
-        type.put("data",(void*)&typedata);
+        type.put("data",(void*)&typedata,string_id);
     }
 
     inline uint32_t init_handler_type() {
@@ -447,8 +442,13 @@ namespace Acorn {
         ColCol& t = global[at];
         t.add("UNDEFINED",0,0);
         t.add("stages",sizeof(Ptr),ptr_id);
-        t.add("ptr",sizeof(Ptr),ptr_id); t.add("prefix_ptr",sizeof(Ptr),ptr_id); t.add("suffix_ptr",sizeof(Ptr),ptr_id);
-        global_add_typedata(t.get(2),ptr_id,sizeof(Ptr));
+        global_add_typedata(t.add("ptr",sizeof(Ptr),ptr_id),ptr_id,sizeof(Ptr)); t.add("prefix_ptr",sizeof(Ptr),ptr_id); t.add("suffix_ptr",sizeof(Ptr),ptr_id);
+        global_add_typedata(t.add("string",sizeof(Ptr),ptr_id),string_id,sizeof(Ptr)); t.add("prefix_string",sizeof(Ptr),ptr_id); t.add("suffix_string",sizeof(Ptr),ptr_id);
+        global_add_typedata(t.add("int",sizeof(Ptr),ptr_id),int_id,4); t.add("prefix_int",sizeof(Ptr),ptr_id); t.add("suffix_int",sizeof(Ptr),ptr_id);
+        global_add_typedata(t.add("float",sizeof(Ptr),ptr_id),float_id,4); t.add("prefix_float",sizeof(Ptr),ptr_id); t.add("suffix_float",sizeof(Ptr),ptr_id);
+        global_add_typedata(t.add("bool",sizeof(Ptr),ptr_id),bool_id,1); t.add("prefix_bool",sizeof(Ptr),ptr_id); t.add("suffix_bool",sizeof(Ptr),ptr_id);
+        global_add_typedata(t.add("char",sizeof(Ptr),ptr_id),char_id,1); t.add("prefix_char",sizeof(Ptr),ptr_id); t.add("suffix_char",sizeof(Ptr),ptr_id);
+        global_add_typedata(t.add("duck",sizeof(Ptr),ptr_id),duck_id,0); t.add("prefix_duck",sizeof(Ptr),ptr_id); t.add("suffix_duck",sizeof(Ptr),ptr_id);
         return at;
     }
 
@@ -485,13 +485,7 @@ namespace Acorn {
     //Qual handlers which act on the node
     inline size_t to_suffix_id(size_t id) {return id+2;}
 
-    inline uint32_t float_id  = global_register_type_ids("float");
-    inline uint32_t int_id    = global_register_type_ids("int");
-    inline uint32_t bool_id   = global_register_type_ids("bool");
-    inline uint32_t string_id = global_register_type_ids("string");
-    inline uint32_t char_id   = global_register_type_ids("char");
     inline uint32_t ptr4_id   = global_register_type_ids("ptr4");
-    inline uint32_t duck_id   = global_register_type_ids("duck");
     inline uint32_t void_id   = global_register_type_ids("void");
     
     inline size_t col_id = global_register_type_ids("col");
@@ -504,13 +498,7 @@ namespace Acorn {
         return resolve_to_col(*(Ptr*)global[handler_type_id][tag].get("data"));
     }
     inline bool init_basic_typedatas() {
-        Col& float_col = global_setup_typedata_for(float_id,4);
-        Col& int_col = global_setup_typedata_for(int_id,4);
-        Col& bool_col = global_setup_typedata_for(bool_id,1);
-        Col& string_col = global_setup_typedata_for(string_id,sizeof(Ptr));
-        Col& char_col = global_setup_typedata_for(char_id,1);
         Col& ptr4_col = global_setup_typedata_for(ptr4_id,sizeof(Ptr4));
-        Col& duck_col = global_setup_typedata_for(duck_id,0);
         Col& void_col = global_setup_typedata_for(void_id,0);
         return true;
     }
@@ -1517,41 +1505,145 @@ namespace Acorn {
         map<uint32_t,bool> ptr_alias_lookup = init_ptr_aliases();
         inline void register_ptr_alias(uint32_t type) {ptr_alias_lookup.put(type, true);}
         inline bool is_ptr_alias(uint32_t type) {return ptr_alias_lookup.getOrDefault(type, false);}
+
+        map<uint32_t,bool> mutable_ptr_alias_lookup;
+        bool register_mutable_ptr_alias(uint32_t type) {
+            mutable_ptr_alias_lookup.put(type,true);
+            return true;
+        }
+        inline bool is_mutable_ptr_alias(uint32_t type) {
+            return type==string_id||type==collection_id||mutable_ptr_alias_lookup.getOrDefault(type,false); //This will be a registry later, just like this for testing right now
+        }
+        inline bool is_immutable_ptr_alias(uint32_t type) {
+            return is_ptr_alias(type)&&!is_mutable_ptr_alias(type);
+        }
     
         inline list<Col*> ColCol_to_group(ColCol& col) {list<Col*> grouping; for(int c=0;c<col.length();c++){grouping << &col[c];} return grouping;}
         inline list<ColCol*> ColColCol_to_group(ColColCol& col) {list<ColCol*> grouping; for(int c=0;c<col.length();c++){grouping << &col[c];} return grouping;}
     
 
-        inline void adopt_ptrs(Col& col, ColColCol* into = nullptr) {
-            if(!into) into = &types;
-
+        inline void opperate_on_ptrs(Ptr p,std::function<void(Ptr&)> opp) {
+            Col& col = resolve_to_col(p);
+            uint32_t col_len = col.length();
             if(col.heterogenous) {
-                if(!layouts.hasKey(col.tag)) return;
+                if(!layouts.hasKey(col.tag)) {throw_error("core:opperate_on_ptrs no layout was found for heterogenous col of tag: "+labels[col.tag]); return;}
                 _layout& l = layouts.get(col.tag);
-                for(uint32_t row = 0; row < col.length(); row++) {
-                    for(uint32_t f = 0; f < l.offsets.length(); f++) {
+                for(uint32_t row=0;row<col_len;row++) {
+                    for(uint32_t f=0;f<l.offsets.length();f++) {
                         if(!is_ptr_alias(l.tags[f])) continue;
-                        Ptr& ptr = *(Ptr*)col.qget(row * l.total_size + l.offsets[f]);
-                        if(is_live(ptr)) {
-                            if(ptr.cachelevel==3) ptr.cache = into;
-                            else if(ptr.cachelevel==0) ptr.unit = uid;
-                        }
+                        Ptr& ptr = *(Ptr*)resolve_to_col(p).qget(row * l.total_size + l.offsets[f]);
+                        opp(ptr);
                     }
                 }
             } else if(is_ptr_alias(col.tag)) {
-                for(int r=0;r<col.length();r++) {
-                    Ptr& ptr = *(Ptr*)col[r];
-                    if(is_live(ptr)) {
-                        if(ptr.cachelevel==3) {
-                            ptr.cache=into;
-                        } else if(ptr.cachelevel==0) {
-                            ptr.unit = uid;
-                        } else {
-                            print(red("core:adopt_ptrs unable to adopt ptr "+Ptr_to_string(ptr,ptr.cachelevel)+" because it's cachelevel was too low or high"));
-                        }
-                    }
+                for(uint32_t r=0;r<col_len;r++) {
+                    Ptr& ptr = *(Ptr*)resolve_to_col(p)[r];
+                    opp(ptr);
                 }
             }
+
+            if(!resolve_to_col(p).cells.empty()) {
+                bool changed = false;
+                uint32_t len = resolve_to_col(p).cells.length();
+            
+                for(uint32_t c=0;c<len;c++) {
+                    CCol& cell = resolve_to_col(p).cells.get(c);
+            
+                    if(!cell.storage) continue;
+                    if(!is_immutable_ptr_alias(cell.tag)) continue;
+            
+                    Ptr ptr = *(Ptr*)cell.storage;
+                    opp(ptr);
+            
+                    if(memcmp(&ptr,cell.storage,sizeof(Ptr))!=0) {
+                        memcpy(cell.storage,&ptr,sizeof(Ptr));
+                        cell.hash = hashBytes(cell.storage,cell.size);
+                        changed = true;
+                    }
+                }
+                if(changed) {resolve_to_col(p).cells.rehash();}
+            }
+        }
+        inline void opperate_on_ptrs(Col& col,std::function<void(Ptr&)> opp) {
+            if(col.heterogenous) {
+                if(!layouts.hasKey(col.tag)) {throw_error("core:opperate_on_ptrs no layout was found for heterogenous col of tag: "+labels[col.tag]); return;}
+                _layout& l = layouts.get(col.tag);
+                uint32_t len =  col.length();
+                for(uint32_t row=0;row<len;row++) {
+                    for(uint32_t f=0;f<l.offsets.length();f++) {
+                        if(!is_ptr_alias(l.tags[f])) continue;
+                        Ptr& ptr = *(Ptr*)col.qget(row * l.total_size + l.offsets[f]);
+                        opp(ptr);
+                    }
+                }
+            } else if(is_ptr_alias(col.tag)) {
+                uint32_t len = col.length();
+                for(uint32_t r=0;r<len;r++) {
+                    Ptr& ptr = *(Ptr*)col[r];
+                    opp(ptr);
+                }
+            }
+
+            if(!col.cells.empty()) {
+                bool changed = false;
+                uint32_t len = col.cells.length();
+            
+                for(uint32_t c=0;c<len;c++) {
+                    CCol& cell = col.cells.get(c);
+            
+                    if(!cell.storage) continue;
+                    if(!is_immutable_ptr_alias(cell.tag)) continue;
+            
+                    Ptr ptr = *(Ptr*)cell.storage;
+                    opp(ptr);
+            
+                    if(memcmp(&ptr,cell.storage,sizeof(Ptr))!=0) {
+                        memcpy(cell.storage,&ptr,sizeof(Ptr));
+                        cell.hash = hashBytes(cell.storage,cell.size);
+                        changed = true;
+                    }
+                }
+                if(changed) {col.cells.rehash();}
+            }
+        }
+
+        inline void adopt_ptrs(Col& col, ColColCol* into = nullptr) {
+            if(!into) into = &types;
+
+            opperate_on_ptrs(col,[this,into](Ptr& ptr){
+                if(is_live(ptr)) {
+                    if(ptr.cachelevel==3) ptr.cache = into;
+                    else if(ptr.cachelevel==0) ptr.unit = uid;
+                }
+            });
+
+            // if(col.heterogenous) {
+            //     if(!layouts.hasKey(col.tag)) return;
+            //     _layout& l = layouts.get(col.tag);
+            //     for(uint32_t row = 0; row < col.length(); row++) {
+            //         for(uint32_t f = 0; f < l.offsets.length(); f++) {
+            //             if(!is_ptr_alias(l.tags[f])) continue;
+            //             Ptr& ptr = *(Ptr*)col.qget(row * l.total_size + l.offsets[f]);
+            //             if(is_live(ptr)) {
+            //                 if(ptr.cachelevel==3) ptr.cache = into;
+            //                 else if(ptr.cachelevel==0) ptr.unit = uid;
+            //             }
+            //         }
+            //     }
+            // } else if(is_ptr_alias(col.tag)) {
+            //     for(int r=0;r<col.length();r++) {
+            //         Ptr& ptr = *(Ptr*)col[r];
+            //         if(is_live(ptr)) {
+            //             if(ptr.cachelevel==3) {
+            //                 ptr.cache=into;
+            //             } else if(ptr.cachelevel==0) {
+            //                 ptr.unit = uid;
+            //             } else {
+            //                 print(red("core:adopt_ptrs unable to adopt ptr "+Ptr_to_string(ptr,ptr.cachelevel)+" because it's cachelevel was too low or high"));
+            //             }
+            //         }
+            //     }
+            // }
         }
         inline void adopt_ptrs(ColCol& pool, ColColCol* into = nullptr) {
             for(int i=0;i<pool.length();i++) {
@@ -1564,45 +1656,7 @@ namespace Acorn {
             }
         }   
 
-        inline void opperate_on_ptrs(Ptr p,std::function<void(Ptr&)> opp) {
-            Col& col = resolve_to_col(p);
-            uint32_t col_len = col.length();
-            if(col.heterogenous) {
-                if(!layouts.hasKey(col.tag)) {throw_error("core:opperate_on_ptrs no layout was found for heterogenous col of tag: "+labels[col.tag]); return;}
-                _layout& l = layouts.get(col.tag);
-                for(uint32_t row = 0; row < col_len; row++) {
-                    for(uint32_t f = 0; f < l.offsets.length(); f++) {
-                        if(!is_ptr_alias(l.tags[f])) continue;
-                        Ptr& ptr = *(Ptr*)resolve_to_col(p).qget(row * l.total_size + l.offsets[f]);
-                        opp(ptr);
-                    }
-                }
-            } else if(is_ptr_alias(col.tag)) {
-                for(int r=0;r<col_len;r++) {
-                    Ptr& ptr = *(Ptr*)resolve_to_col(p)[r];
-                    opp(ptr);
-                }
-            }
-        }
-        inline void opperate_on_ptrs(Col& col,std::function<void(Ptr&)> opp) {
-            if(col.heterogenous) {
-                if(!layouts.hasKey(col.tag)) {throw_error("core:opperate_on_ptrs no layout was found for heterogenous col of tag: "+labels[col.tag]); return;}
-                _layout& l = layouts.get(col.tag);
-                for(uint32_t row = 0; row < col.length(); row++) {
-                    for(uint32_t f = 0; f < l.offsets.length(); f++) {
-                        if(!is_ptr_alias(l.tags[f])) continue;
-                        Ptr& ptr = *(Ptr*)col.qget(row * l.total_size + l.offsets[f]);
-                        opp(ptr);
-                    }
-                }
-            } else if(is_ptr_alias(col.tag)) {
-                for(int r=0;r<col.length();r++) {
-                    Ptr& ptr = *(Ptr*)col[r];
-                    opp(ptr);
-                }
-            }
-        }
-
+        
         inline void offset_field_ptrs(Col& col, int offset, uint32_t field, uint32_t greater_than_threshold = 0) {
             if(col.heterogenous) {
                 if(!layouts.hasKey(col.tag)) return;

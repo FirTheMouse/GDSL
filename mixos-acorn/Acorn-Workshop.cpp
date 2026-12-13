@@ -5,6 +5,83 @@ namespace Acorn {
     void Workshop_Unit::sub_init() {
 
 
+        t_handlers[new_capture_id] = [this](Context& ctx){
+            ctx.node().value(make_root_value(ctx.node(),string_id,sizeof(Ptr)));
+            if(ctx.node().scopes().empty()) { 
+                standard_sub_process(ctx);
+            } else {
+                for(int i=0;i<ctx.node().children().length();i++) {
+                    place_node_in_scope(ctx.node().children()[i],ctx.node().scopes()[0]);
+                }
+            }
+        };
+        x_handlers[new_capture_id] = [this](Context& ctx){
+            if(!ctx.node().scopes().empty()&&ctx.node().scopes()[0].owner()!=ctx.node()) {
+                ctx.node().scopes()[0].owner(ctx.node());
+            }
+            if(!ctx.node().scopes().empty()&&ctx.source().to_std()=="go") {
+                ctx.source() = "";
+                standard_travel_pass(ctx.node().scopes()[0],ctx);
+            } else {
+                standard_sub_process(ctx);
+                string output = resolve_string_ticket(ctx.node());
+                output = "run('"+Ptr_to_string(ctx.node(),ctx.node().cachelevel)+"'";
+                std::function<void(Node)> eval_arg = [&](Node arg){                   
+                    if(is_live(arg.value())){
+                        uint32_t vtype = arg.value().type();
+                        if(arg.type()==var_decl_id) {
+                            output.push(",'[VAR]'");
+                        } else if(vtype!=undefined_id&&vtype!=void_id) {
+                            std::string asstr = "";
+                            if(vtype==string_id) {asstr = string(*(Ptr*)arg.value().get()).to_std();}
+                            else if(is_immutable_ptr_alias(vtype)) {asstr = capture_ptr(arg.value());}
+                            else {asstr = value_as_string(arg.value());}
+
+                            output.push(",'"+labels[vtype]+":"+asstr+"'");
+                        }
+                    }
+                };
+                for(int i=0;i<ctx.node().children().length();i++) {
+                    Node arg = ctx.node().children()[i];
+                    if(arg.type()==equals_id) {
+                        eval_arg(arg.left());
+                        eval_arg(arg.right());
+                    } else{
+                        eval_arg(arg);
+                    }
+                }
+                output.push(")");
+            }
+        };
+
+        add_function("label_to_type",[this](Context& ctx){
+            standard_sub_process(ctx);
+            int t = labels_lookup[ctx.node().getString(0).to_std()];
+            ctx.node().value().set((void*)&t);
+        },4,int_id);
+        add_function("is_type_immutable_YAPA",[this](Context& ctx){
+            standard_sub_process(ctx);
+            bool b = is_immutable_ptr_alias(ctx.node().getInt(0));
+            ctx.node().value().set((void*)&b);
+        },1,bool_id);
+
+        add_function("flagstuff",[this](Context& ctx){
+            walk_handlers.default_function = [this](Context& ctx){
+                standard_sub_process(ctx);
+                if(is_live(ctx.node())) {
+                    if(is_ptr_alias(ctx.node().value().type())) {
+                        Ptr p = ctx.node().getPtr();
+                        if(is_live(p)) {
+                            if(resolve_to_subunit(p).storage!=resolve_to_subunit(ctx.node()).storage) {
+                                print("FORIGEN: ",node_info(ctx.node()));
+                            }
+                        }
+                    }
+                }
+            };
+            standard_travel_walk(ctx.node().scope());
+        });
+
         add_function("this",[this](Context& ctx){
             if(is_live(ctx.sub())) {
                 ctx.node().value(ctx.sub().node().left().value());
@@ -110,24 +187,38 @@ namespace Acorn {
 
         value_printers[tobject_id] = [this](Context& ctx){
             ctx.source().col().clear(); 
-            ctx.source().push("{"); 
-            Ptr ptr = *(Ptr*)ctx.value().get(); 
-            Col& col = resolve_to_col(ptr);
-            list<CCol*> allcells = col.allCells(); 
-            for(uint32_t i=0;i<allcells.length();i++) {
-                if(i>0) {ctx.source().push(", ");} 
-                ptr.sidx = allcells[i]->index; 
-                ctx.source().push("\""+escape_string(((QString&)*allcells[i]).to_std(),false,{'"'})+"\": ");
-                Ptr inner = *(Ptr*)resolve_ptr(ptr);
-                if(is_live(inner)) {
-                    std::string asstring = value_as_string(inner);
-                    if(resolve_to_col(inner).tag==string_id) {
+            Ptr ptr = *(Ptr*)ctx.value().get();
+            if(is_live(ptr)) {
+                ctx.source().push("{"); 
+                Col& col = resolve_to_col(ptr); 
+                list<CCol*> allcells = col.allCells();
+                uint32_t c = 0;
+                for(uint32_t i=0;i<col.length();i++) {
+                    if(i>0) {ctx.source().push(", ");}
+                    ptr.sidx = i; 
+
+                    if(c<allcells.length() && allcells[c]->index==i) {
+                        CCol* cell = allcells[c++];
+                        if(cell->tag==string_id) {
+                            ctx.source().push("\""+escape_string(((QString&)*cell).to_std(),false,{'"'})+"\": ");
+                        } else if(is_ptr_alias(cell->tag)) {
+                            ctx.source().push(capture_ptr(*(Ptr*)cell->storage)+": ");
+                        } else {
+                            ctx.source().push(tag_to_str(cell->tag,cell->storage)+": ");
+                        }
+                    }
+                    
+                    Ptr subp = *(Ptr*)resolve_ptr(ptr);
+                    std::string asstring = value_as_string(subp);
+                    if(resolve_to_col(subp).tag==string_id) {
                         asstring = "\""+escape_string(asstring,false,{'"'})+"\"";
                     }
                     ctx.source().push(asstring);
                 }
-            } 
-            ctx.source().push("}");
+                ctx.source().push("}");
+            } else {
+                ctx.source().push("{X}");
+            }
         };
         add_function("escape_string_and_quote",[this](Context& ctx){
             resolve_string_ticket(ctx.node()) = "\""+escape_string(children_to_string(ctx),false,{'"'})+"\"";
@@ -275,7 +366,7 @@ namespace Acorn {
             std::string source = ctx.node().getString(0).to_std();
             float old_at_x = at_x; float old_at_y = at_y; float old_at_z = at_z;
             at_x = 0.0f; at_y = 0.0f; last_z++; at_z = last_z;
-            Node root = process(source);
+            Node root = tokenize(source);
             root.z(at_z);
             at_x = old_at_x; at_y = old_at_y; at_z = old_at_z;
             compile(root);

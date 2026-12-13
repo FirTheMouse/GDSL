@@ -951,10 +951,12 @@ namespace Acorn {
                 Node right = ctx.result()[ctx.index()+1];
                 if(right.type()==lbrace_id) {
                     if(!ctx.node().children().empty()) {
-                        ctx.node().children().last().children() << ctx.result().take(ctx.index()+1);
-                    } else {
-                        ctx.node().children() << ctx.result().take(ctx.index()+1);
+                        if(ctx.node().children().last().type()==capture_id) { //<- add a registry for this later
+                            ctx.node().children().last().children() << ctx.result().take(ctx.index()+1);
+                            return;
+                        }
                     }
+                    ctx.node().children() << ctx.result().take(ctx.index()+1);
                 }                
             };
             s_handlers[id] = shandler;
@@ -997,6 +999,7 @@ namespace Acorn {
         uint32_t hash_id = add_binary_operator('#',"HASH",5,3); //This may also be set in acorn_script right now because I was testing it out
 
         uint32_t group_id = add_binary_operator('[',"GROUP",11,12,reg_id("GROUP"));
+        uint32_t tscope_id = reg_id("TSCOPE");
 
         uint32_t  add_binding_token_combo(const std::string& f, int lbp, int rbp, char a, char b, char c = '\0', char d = '\0') {
             uint32_t id = add_token_combo(f,a,b,c,d);
@@ -1018,11 +1021,13 @@ namespace Acorn {
                 Node right = ctx.result()[ctx.index()+1];
                 if(right.type()==lbrace_id) {
                     if(!ctx.node().children().empty()) {
-                        ctx.node().children().last().children() << ctx.result().take(ctx.index()+1);
-                    } else {
-                        ctx.node().children() << ctx.result().take(ctx.index()+1);
+                        if(ctx.node().children().last().type()==capture_id) { //<- add a registry for this later
+                            ctx.node().children().last().children() << ctx.result().take(ctx.index()+1);
+                            return;
+                        }
                     }
-                }                
+                    ctx.node().children() << ctx.result().take(ctx.index()+1);
+                }                    
             };
             s_handlers[id] = shandler;
 
@@ -1155,6 +1160,8 @@ namespace Acorn {
             discard_types.push_if_absent(comma_id);
 
             discard_types.push_if_absent(return_id);
+
+            registered_operator_ids.put(tscope_id,true); //<- so it can overload and such
 
 
 
@@ -1405,7 +1412,7 @@ namespace Acorn {
                         on = on.children().last(); //Descend to the found lbrace
                     }
                     if(on.type()!=lbrace_id&&!on.scopes().empty()) {
-                        for(int i=0;i<on.scopes().length();i++) {
+                        for(uint32_t i=0;i<on.scopes().length();i++) {
                             on = on.scopes()[i];
                             while(!on.children().empty()&&on.type()!=lbrace_id) {
                                 was_on = on;
@@ -1421,17 +1428,21 @@ namespace Acorn {
                         on.x(-1.0f); on.y(-1.0f);
                         gathered.reverse();
                         for(auto g : gathered) on.children() << g;
-
-                        for(int c=0;c<was_on.children().length();c++) { //Promote to a scope
-                            if(was_on.children()[c].idx==on.idx) {
-                                Node newscope = was_on.children().take(c);
-                                was_on.scopes() << newscope;
-                                newscope.owner(was_on);
-                                newscope.name() = was_on.name().to_std();
-                                for(int n=0;n<newscope.children().length();n++){
-                                   place_node_in_scope(newscope.children()[n],newscope);
+                        
+                        if((is_operator(was_on.type())&&was_on.type()!=equals_rangle_id)||was_on==ctx.root()) {
+                            on.type(tscope_id);
+                        } else {
+                            for(uint32_t c=0;c<was_on.children().length();c++) { //Promote to a scope
+                                if(was_on.children()[c].idx==on.idx) {
+                                    Node newscope = was_on.children().take(c);
+                                    was_on.scopes() << newscope;
+                                    newscope.owner(was_on);
+                                    newscope.name() = was_on.name().to_std();
+                                    for(uint32_t n=0;n<newscope.children().length();n++){
+                                    place_node_in_scope(newscope.children()[n],newscope);
+                                    }
+                                    break;
                                 }
-                                break;
                             }
                         }
                         ctx.index(i);
@@ -1447,6 +1458,10 @@ namespace Acorn {
                 }
             };
             s_handlers[lbrace_id] = [this](Context& ctx){}; //Do nothing
+            Handler sdiscard = [this](Context& ctx){}; //Do more nothing
+            s_handlers[end_id] = sdiscard;
+            s_handlers[comma_id] = sdiscard;
+            s_handlers[comment_id] = sdiscard;
 
             s_handlers.default_function = [this](Context& ctx){
                 if(!ctx.node().children().empty()) {
@@ -1902,6 +1917,7 @@ namespace Acorn {
             to_return.put(group_id,true); to_return.put(property_id,true); 
             to_return.put(identifier_id,true); to_return.put(literal_id,true); 
             to_return.put(lambda_id,true); to_return.put(arguments_id,true);
+            to_return.put(tscope_id,true);
             return to_return;
         }
         map<uint32_t,bool> signature_transparent_ids = init_signature_transparent_ids();
@@ -1975,7 +1991,7 @@ namespace Acorn {
                     return false;
                 }
             }
-            if(!is_live(root.left())||!is_live(root.left().value())) return false;
+            if(root.children().length()==0||!is_live(root.left())||!is_live(root.left().value())) return false;
             if(!layouts.hasKey(root.left().value().type())) return false;
 
             // print("Resolving overload on: ",node_to_string(root));
@@ -2140,6 +2156,7 @@ namespace Acorn {
 
         uint32_t static_qual = add_qual("static");
         uint32_t capture_id = make_tokenized_keyword("capture");
+        uint32_t new_capture_id = make_tokenized_keyword("new_capture");
 
         void bind_args(Node call, Node decl) {
             DEBUG_ONLY(if(call.children().length()!=decl.children().length()) {
@@ -2174,7 +2191,7 @@ namespace Acorn {
         void gather_all_values_in_scope(value_col& subvals, Node scope) {
             for(int i=0;i<scope.children().length();i++) {
                 Node c = scope.children()[i];
-                if(c.type()==capture_id||c.type()==lambda_id) continue;
+                if(c.type()==new_capture_id||c.type()==capture_id||c.type()==lambda_id) continue;
                 if(is_live(c.value())) {
                     for(int n=0;n<subvals.length();n++) {
                         if(subvals.get(n)==c.value()) goto skipatom;
@@ -2370,18 +2387,7 @@ namespace Acorn {
             }
         }
 
-        map<uint32_t,bool> mutable_ptr_alias_lookup;
-        bool register_mutable_ptr_alias(uint32_t type) {
-            mutable_ptr_alias_lookup.put(type,true);
-            return true;
-        }
 
-        inline bool is_mutable_ptr_alias(uint32_t type) {
-            return type==string_id||type==collection_id||mutable_ptr_alias_lookup.getOrDefault(type,false); //This will be a registry later, just like this for testing right now
-        }
-        inline bool is_immutable_ptr_alias(uint32_t type) {
-            return is_ptr_alias(type)&&!is_mutable_ptr_alias(type);
-        }
 
 
         bool resize_col(Ptr lp, uint32_t target_len) {
@@ -2405,30 +2411,73 @@ namespace Acorn {
             }
             return false;
         }
+        // bool sync_cols(Ptr lp, Ptr rp, bool resize_allowed = true, bool ignore_lhs_on_stack = false) {
+        //     if(!is_live(lp)) return false;
+        //     if(!is_live(rp)) return false;
+        //     Col& lcol = resolve_to_col(lp);
+        //     Col& rcol = resolve_to_col(rp);
+        //     bool lhs_on_stack = false;
+        //     if(!ignore_lhs_on_stack) {lhs_on_stack = resolve_to_pool(lp).tag==stackpool_id;}
+        //     if(lcol.element_size!=rcol.element_size) {
+        //         if(lhs_on_stack&&lp.sidx>1) {
+        //             throw_error("Attempted to resize a stack variable during recursion");
+        //             return true;
+        //         }
+        //         uint32_t old_len = lcol.length();
+        //         resize_col(lp,0);
+        //         lcol.element_size = rcol.element_size;
+        //         if(resize_allowed) {
+        //             resize_col(lp,old_len);
+        //         }
+        //     }
+        //     if(lcol.tag!=rcol.tag) {
+        //         DEBUG_ONLY(if(lhs_on_stack&&lp.sidx>1) {print(yellow("WARNING: changing the tag of a stack variable during recursion"));});
+        //         lcol.tag=rcol.tag;
+        //     }
+        //     uint32_t esize = lcol.element_size;
+        //     if(resize_allowed&&esize>0) {
+        //         uint32_t target_len = lp.sidx+1;
+        //         if(lcol.length()<target_len) {lcol.QCol::push_default(esize*(target_len-lcol.length()));}
+        //     }
+        //     return false;
+        // }
+
         bool sync_cols(Ptr lp, Ptr rp, bool resize_allowed = true, bool ignore_lhs_on_stack = false) {
             if(!is_live(lp)) return false;
             if(!is_live(rp)) return false;
-            Col& lcol = resolve_to_col(lp);
+
             Col& rcol = resolve_to_col(rp);
+
+            return sync_col(lp,rcol.tag,rcol.element_size,resize_allowed,ignore_lhs_on_stack);
+        }
+
+        bool sync_col(Ptr lp, uint32_t type, uint32_t esize, bool resize_allowed = true, bool ignore_lhs_on_stack = false) {
+            if(!is_live(lp)) return false;
+            Col& lcol = resolve_to_col(lp);
             bool lhs_on_stack = false;
             if(!ignore_lhs_on_stack) {lhs_on_stack = resolve_to_pool(lp).tag==stackpool_id;}
-            if(lcol.element_size!=rcol.element_size) {
+
+            bool type_changed = lcol.tag != type;
+            bool size_changed = lcol.element_size != esize;
+
+            bool reset_required = size_changed||(type_changed &&(is_mutable_ptr_alias(lcol.tag)||is_mutable_ptr_alias(type)));
+                    
+            if(reset_required) {
                 if(lhs_on_stack&&lp.sidx>1) {
                     throw_error("Attempted to resize a stack variable during recursion");
                     return true;
                 }
                 uint32_t old_len = lcol.length();
                 resize_col(lp,0);
-                lcol.element_size = rcol.element_size;
+                lcol.element_size = esize;
                 if(resize_allowed) {
                     resize_col(lp,old_len);
                 }
             }
-            if(lcol.tag!=rcol.tag) {
+            if(type_changed) {
                 DEBUG_ONLY(if(lhs_on_stack&&lp.sidx>1) {print(yellow("WARNING: changing the tag of a stack variable during recursion"));});
-                lcol.tag=rcol.tag;
+                lcol.tag=type;
             }
-            uint32_t esize = lcol.element_size;
             if(resize_allowed&&esize>0) {
                 uint32_t target_len = lp.sidx+1;
                 if(lcol.length()<target_len) {lcol.QCol::push_default(esize*(target_len-lcol.length()));}
@@ -2491,6 +2540,12 @@ namespace Acorn {
                 Col& to = resolve_to_col(ticket);
                 if(&from==&to) {return;}
 
+                if(is_retyping && to.tag!=from.tag) {
+                    if(sync_cols(ticket,rsub,false)) {
+                        return;
+                    }
+                }
+
                 if(is_mutable_ptr_alias(to.tag)&&is_mutable_ptr_alias(from.tag)) {
                     if(is_retyping&&to.tag!=from.tag) {to.tag=from.tag;}
                     uint32_t from_len = from.length();
@@ -2524,7 +2579,6 @@ namespace Acorn {
                         resize_col(ticket,0);
                     }
                     if(is_retyping) {
-                        if(sync_cols(ticket,rsub,false)) {return;}
                         resize_col(ticket,from.length());
                         // to.resize(from.size);
                         memcpy(to.storage,from.storage,from.size);
@@ -2607,6 +2661,22 @@ namespace Acorn {
             }
         }
 
+
+        bool is_val_truthy(Value v) {
+            if(!is_live(v)) {return false;}
+            uint32_t type = v.type();
+            if(v.size()==0) return false;
+            if(type==bool_id) {return *(bool*)v.get()==true;}
+            else if(is_ptr_alias(type)) {
+                if(!is_live(*(Ptr*)v.get())) return false;
+                if(is_mutable_ptr_alias(type)&&resolve_to_col(*(Ptr*)v.get()).empty()) return false;
+                return true;
+            } 
+            else if(type==int_id) {return *(int*)v.get()!=0;}
+            else if(type==float_id) {return *(float*)v.get()!=0.0f;}
+            else if(type==char_id) {return *(char*)v.get()!='\0';}
+            return false;
+        }
 
         bool compare_data(void* from, void* to, uint32_t from_type, uint32_t to_type) {
             DEBUG_ONLY(if(ERROR_FLAG) {return false;})
@@ -3244,20 +3314,38 @@ namespace Acorn {
 
             register_type("Collection",collection_id,sizeof(Ptr));
             value_printers[collection_id] = [this](Context& ctx){
-                ctx.source().col().clear(); ctx.source().push("["); 
-                Ptr ptr = *(Ptr*)ctx.value().get(); Col& col = resolve_to_col(ptr); 
-                for(uint32_t i=0;i<col.length();i++) {
-                    if(i>0) {ctx.source().push(", ");}
-                    ptr.sidx = i; 
-                    if(is_live(ptr)) {
+                ctx.source().col().clear(); 
+                Ptr ptr = *(Ptr*)ctx.value().get();
+                if(is_live(ptr)) {
+                    ctx.source().push("["); 
+                    Col& col = resolve_to_col(ptr); 
+                    list<CCol*> allcells = col.allCells();
+                    uint32_t c = 0;
+                    for(uint32_t i=0;i<col.length();i++) {
+                        if(i>0) {ctx.source().push(", ");}
+                        ptr.sidx = i; 
+
+                        if(c<allcells.length() && allcells[c]->index==i) {
+                            CCol* cell = allcells[c++];
+                            if(cell->tag==string_id) {
+                                ctx.source().push("\""+escape_string(((QString&)*cell).to_std(),false,{'"'})+"\": ");
+                            } else if(is_ptr_alias(cell->tag)) {
+                                ctx.source().push(capture_ptr(*(Ptr*)cell->storage)+": ");
+                            } else {
+                                ctx.source().push(tag_to_str(cell->tag,cell->storage)+": ");
+                            }
+                        }
+
                         std::string asstring = value_as_string(ptr);
                         if(col.tag==string_id) {
                             asstring = "\""+escape_string(asstring,false,{'"'})+"\"";
                         }
                         ctx.source().push(asstring);
                     }
+                    ctx.source().push("]");
+                } else {
+                    ctx.source().push("[X]");
                 }
-                ctx.source().push("]");
             };
 
 
@@ -3369,6 +3457,10 @@ namespace Acorn {
                 // if(r_handlers.has(ctx.node().type())) {
                 //     standard_process(ctx);
                 // }
+            };
+            r_handlers[tscope_id] = [this](Context& ctx){
+                standard_sub_process(ctx);
+                resolve_overload(ctx);
             };
             r_handlers[func_call_id] = [this](Context& ctx) {
                 standard_sub_process(ctx);
@@ -3507,14 +3599,11 @@ namespace Acorn {
             r_handlers[to_unary_id(bang_id)] = [this](Context& ctx){
                 standard_sub_process(ctx);
                 resolve_overload(ctx);
-                if(!is_live(ctx.node().value())) {
-                    ctx.node().value(make_root_value(ctx.node(),bool_id,1));
-                }
+                ctx.node().value(make_root_value(ctx.node(),bool_id,1));
             };
             x_handlers[to_unary_id(bang_id)] = [this](Context& ctx){
                 standard_sub_process(ctx);
-                bool b = *(bool*)ctx.node().children()[0].value().get();
-                b = !b;
+                bool b = !is_val_truthy(ctx.node().c0().value());
                 ctx.node().value().set((void*)&b);
             };
 
@@ -4083,14 +4172,14 @@ namespace Acorn {
                 uint32_t old_type = ctx.node().type();
                 process_child(ctx, 0);
                 if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
-                bool left = ctx.node().getBool(0);
+                bool left = is_val_truthy(ctx.node().c0().value());
                 if(!left) {
                     ctx.node().value().set((void*)&left);
                     return;
                 }
                 process_child(ctx, 1);
                 if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
-                bool result = ctx.node().getBool(1);
+                bool result = is_val_truthy(ctx.node().c1().value());
                 ctx.node().value().set((void*)&result);
             };
             x_handlers[pipe_pipe_id] = [this](Context& ctx){
@@ -4098,7 +4187,7 @@ namespace Acorn {
                 process_child(ctx, 0);
                 CHECK_ERROR("Error processing left");
                 if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
-                bool left = ctx.node().getBool(0);
+                bool left = is_val_truthy(ctx.node().c0().value());
                 if(left) {
                     ctx.node().value().set((void*)&left);
                     return;
@@ -4106,7 +4195,7 @@ namespace Acorn {
                 process_child(ctx, 1);
                 CHECK_ERROR("Error processing right");
                 if(ctx.node().type()!=old_type) {standard_process(ctx); return;}
-                bool result = ctx.node().getBool(1);
+                bool result = is_val_truthy(ctx.node().c1().value());
                 ctx.node().value().set((void*)&result);
             };
 

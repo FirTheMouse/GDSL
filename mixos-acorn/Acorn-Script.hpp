@@ -72,12 +72,56 @@ namespace Acorn {
         uint32_t assigned_qual = register_qual_ids("assigned");
         uint32_t constant_qual = register_qual_ids("constant");
 
-        uint32_t to_string_id = make_tokenized_keyword("to_string");
+        uint32_t to_string_id = add_function("to_string",[this](Context& ctx){
+            resolve_string_ticket(ctx.node()) = children_to_string(ctx);
+        },sizeof(Ptr),string_id);
         uint32_t from_string_id = add_function("from_string",[this](Context& ctx){
             standard_sub_process(ctx);
-            string str = (string&)*(Ptr*)ctx.node().children()[0].value().get();
+            string str = ctx.node().getString(0);
+            if(ctx.node().children().length()>1) {
+                uint32_t type = ctx.node().getInt(1);
+                if(type!=0) {
+                    uint32_t typesize = size_of(type);
+                    CHECK_ERROR("No size found for type in from_string");
+                    sync_col(ctx.node().value().data_ptr(),type,typesize);
+                    if(type==string_id) {
+                        resolve_string_ticket(ctx.node()) = str.to_std();
+                        sync_value(ctx);
+                        return;
+                    } else if(is_immutable_ptr_alias(type)) {
+                        Ptr p = string_to_Ptr(str.to_std());
+                        ctx.node().value().set((void*)&p);
+                        sync_value(ctx);
+                        return;
+                    } else if(type==int_id) {
+                        int n = std::stoi(str.to_std());
+                        ctx.node().value().set((void*)&n);
+                        sync_value(ctx);
+                        return;
+                    } else if(type==float_id) {
+                        float f = std::stof(str.to_std());
+                        ctx.node().value().set((void*)&f);
+                        sync_value(ctx);
+                        return;
+                    } else if(type==bool_id) {
+                        bool b = str.to_std()=="true";
+                        ctx.node().value().set((void*)&b);
+                        sync_value(ctx);
+                        return;
+                    }
+                }
+            }
             Node n = compile_literal(str.to_std());
-            ctx.node().value(n.value());
+            if(!is_live(n)) {throw_error("from_string failed"); return;}
+            assign(ctx.node().value().data_ptr(),n.value().data_ptr(),duck_id,0);
+            CHECK_ERROR("Failure in assign during from_string");
+
+            ColColCol& subunit = resolve_to_subunit(n);
+            subunit.gen++;
+            subunits.free.push(indexof_subunit(subunit.storage)); //<- Make a proper method later
+            nuke_subunit(subunit);
+
+            sync_value(ctx);
         },0,duck_id);
         uint32_t to_type_id = make_tokenized_keyword("to_type");
         uint32_t DEBUG_ROOT_id = make_tokenized_keyword("DEBUG_ROOT");
@@ -108,6 +152,26 @@ namespace Acorn {
             Ptr ticket = get_ticket(pool,v.size(),v.type());
             ctx.node().value().set((void*)&ticket);
         },sizeof(Ptr),ptr_id);
+
+        void* YAPA_key_data(Node key, uint32_t& size, uint32_t& lookup_type) {
+            void* data = nullptr;
+            if(is_live(key.value())&&key.value().type()!=0) {
+                lookup_type = key.value().type();
+                if(is_mutable_ptr_alias(lookup_type)) {
+                    Col& ccol = resolve_to_col(key.getPtr());
+                    data = ccol.storage;
+                    size = ccol.size;
+                } else {
+                    data = key.value().get();
+                    size = key.value().size();
+                }
+            } else {
+                data = key.name().col().storage;
+                size = key.name().length();
+                lookup_type = identifier_id;
+            }
+            return data;
+        }
 
 
         inline Col& resolve_YAPA_ptr(Ptr ptr, uint32_t YAPA_level) {
@@ -160,6 +224,8 @@ namespace Acorn {
 
         uint32_t init_adjacency_type();
         uint32_t adjacency_id = init_adjacency_type();
+
+           
 
 
         // uint32_t c3_header_id = overload_type(colcolcol_id,list<std::string>{".'header'",".'header'(int)"},"ColColCol_HEADER",make_value(header_id,sizeof(Ptr)),[this](Context& ctx){
@@ -674,6 +740,12 @@ namespace Acorn {
             void* d = ctx.node().children()[1].children()[0].value().get();
             v.set(d);
         });
+        uint32_t value_retype_id = overload_type(value_id,".'retype'(any)","VALUE_RETYPE",deadptr,[this](Context& ctx){
+            standard_sub_process(ctx);
+            uint32_t tag = ctx.node().right().getInt(0);
+            Value v = ctx.node().getValue(0);
+            v.retype(tag,size_of(tag));
+        });
         uint32_t give_value_id = add_function("give_value",[this](Context& ctx){
             standard_sub_process(ctx);
             ctx.node().getNode(0).value(ctx.node().getValue(1));
@@ -807,8 +879,7 @@ namespace Acorn {
 
         uint32_t recycle_id = add_function("recycle",[this](Context& ctx){
             standard_sub_process(ctx);
-            Node to_recycle = (Node&)(*(Ptr*)ctx.node().children()[0].value().get());
-            recycle_node(to_recycle);
+            recycle(ctx.node().getPtr());
         });
 
         uint32_t cleanup_id = add_function("cleanup",[this](Context& ctx){
@@ -1188,6 +1259,25 @@ namespace Acorn {
                 }
             };
 
+            r_handlers[tscope_id] = [this](Context& ctx){
+                if(is_live(ctx.node().value()) && ctx.node().value().type() != 0) return;
+                standard_sub_process(ctx);
+                resolve_overload(ctx);
+                if(!is_live(ctx.node().value())) {
+                    ctx.node().value(make_value(ctx.root(),tobject_id,sizeof(Ptr)));
+                }
+            };
+            x_handlers[tscope_id] = [this](Context& ctx){
+                for(uint32_t i=0;i<ctx.node().children().length();i++) {
+                    if(ctx.node().children()[i].type()==property_id) {ctx.node().children()[i].type(init_property_id);}
+                }
+                uint32_t old_type = ctx.node().type();
+                standard_sub_process(ctx);
+                if(ctx.node().type()!=old_type) {standard_process(ctx); return;}    
+
+                Ptr to_ptr = resolve_ticket(ctx.node(),sizeof(Ptr),tobject_id); //<- not sure if this should be Ptr or not, may not matter, check with assignment
+                YAPA_init(to_ptr,ctx.node(),true);
+            };
 
             add_function("makePtr3",[this](Context& ctx){
                 standard_sub_process(ctx);
@@ -1541,21 +1631,30 @@ namespace Acorn {
                 resolve_overload(ctx);
             };
             x_handlers[qmark_id] = [this](Context& ctx){
-                standard_sub_process(ctx);
-                if(*(bool*)ctx.node().children()[0].value().get()) {
-                    if(ctx.node().children().length()==3) { //Case where the children are flat
-                        ctx.node().value(ctx.node().children()[1].value());
-                    } else if(ctx.node().children().length()==2) { //Case where we're using a : or other grouper
-                        ctx.node().value(ctx.node().children()[1].children()[0].value());
-                    }
+                uint32_t old_type = ctx.node().type();
+                process_child(ctx,0);
+                CHECK_ERROR("Error processing ternary condition");
+                if(ctx.node().type()!=old_type) {
+                    standard_process(ctx);
+                    return;
                 }
-                else {
-                    if(ctx.node().children().length()==3) { //Case where the children are flat
-                        ctx.node().value(ctx.node().children()[2].value());
-                    } else if(ctx.node().children().length()==2) { //Case where we're using a : or other grouper
-                        ctx.node().value(ctx.node().children()[1].children()[1].value());
-                    }
+                bool condition = is_val_truthy(ctx.node().c0().value());
+                Node branch;
+                if(ctx.node().children().length()==3) {
+                    branch = ctx.node().children()[condition ? 1 : 2];
+                } else if(ctx.node().children().length()==2) {
+                    branch = ctx.node().children()[1].children()[condition ? 0 : 1];
+                } else {
+                    throw_error("Invalid ternary structure");
+                    return;
                 }
+                process_node(ctx,branch);
+                CHECK_ERROR("Error processing ternary branch");
+                if(ctx.node().type()!=old_type) {
+                    standard_process(ctx);
+                    return;
+                }
+                ctx.node().value(branch.value());
             };
 
 
@@ -2103,18 +2202,7 @@ namespace Acorn {
                 ctx.node().value().set((void*)&ctx);
             };
 
-            r_handlers[to_string_id] = [this](Context& ctx){
-                standard_sub_process(ctx);
-                ctx.node().value(make_value(ctx.root(),string_id,sizeof(Ptr)));
-                ctx.node().value().init_data();
-                Ptr ticket = get_ticket(data_store_id,1,char_id);
-                ctx.node().value().set((void*)&ticket);
-                //:/
-            };
-            x_handlers[to_string_id] = [this](Context& ctx){
-                string str(*(Ptr*)ctx.node().value().get());
-                str = children_to_string(ctx);
-            };
+
 
             add_function("to_color_string",[this](Context& ctx){
                 standard_sub_process(ctx);
@@ -2290,11 +2378,7 @@ namespace Acorn {
                     throw_error("Child of if has no value");
                     return;
                 }
-                if(ctx.node().c0().value().type()!=bool_id) {
-                    throw_error("Child of if is not a bool");
-                    return;
-                }
-                if(ctx.node().getBool(0)) {
+                if(is_val_truthy(ctx.node().c0().value())) {
                     ctx.state(standard_travel_pass(ctx.node().scopes()[0],ctx.sub()));
                 }
                 else if(ctx.node().scopes().length()>1) {
@@ -2344,7 +2428,7 @@ namespace Acorn {
                 while(true) {
                     DEBUG_ONLY(if(ERROR_FLAG){log(red("Attempted to execute while while another error was flagged")); return;})
                     process_node(ctx, ctx.node().children()[0]);
-                    if(!(*(bool*)ctx.node().children()[0].value().get()))break;
+                    if(!is_val_truthy(ctx.node().c0().value()))break;
                     uint32_t result = standard_travel_pass(ctx.node().scopes()[0], ctx.sub());
                     if(result > 0) {
                         uint32_t kind = result % 4;
@@ -2379,7 +2463,7 @@ namespace Acorn {
                 while(true) {
                     process_node(ctx, ctx.node().children()[1]);
                     DEBUG_ONLY(if(ERROR_FLAG) {return;})
-                    if(!(*(bool*)ctx.node().children()[1].value().get()))break;
+                    if(!is_val_truthy(ctx.node().c1().value()))break;
                     scope.value().loc(scope.value().loc()+1); //This starts at 1 because function calls also start it at one
                     uint32_t result = standard_travel_pass(scope, ctx.sub());
                     process_node(ctx, ctx.node().children()[2]);
@@ -3011,12 +3095,21 @@ namespace Acorn {
         }
 
         Node compile_literal(const std::string& literal) {
+            if(literal.empty()) {return deadptr;}
             float old_at_x = at_x; float old_at_y = at_y;
             at_x = 0.0f; at_y =0.0f;
             Node root = tokenize(literal);
             at_x = old_at_x; at_y = old_at_y;
             Node n = root.children()[0];
-            if(root.children().length()>1) {
+            if(n.type()==lbracket_id||n.type()==lbrace_id) {
+                Stage* old_stage = active_stage;
+                compile(root);
+                start_logged_stage(x_handlers);
+                standard_travel_pass(root);
+                end_logged_stage();
+                active_stage = old_stage;
+                return n;
+            } else if(root.children().length()>1) {
                 n.type(string_id);
                 n.name(literal);
             } else {

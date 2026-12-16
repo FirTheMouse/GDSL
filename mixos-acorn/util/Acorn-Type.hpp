@@ -6,6 +6,8 @@
 
 namespace Acorn {
 
+    inline std::atomic<bool> ERROR_FATAL = false;
+
     inline thread_local bool ERROR_FLAG = false;
     inline thread_local std::string ERROR_MSG = "";
 

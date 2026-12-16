@@ -492,7 +492,7 @@ namespace Acorn {
             ctx.node().value().set((void*)&index);
         });
 
-        overload_type(id,list<std::string>{".'put'(any,any)","<<[any,any]"},label+"_PUT",make_global_value(id,sizeof(Ptr)),[this,id,YAPA_level](Context& ctx){
+        overload_type(id,list<std::string>{".'put'(any,any)"},label+"_PUT",make_global_value(id,sizeof(Ptr)),[this,id,YAPA_level](Context& ctx){
             if(YAPA_sub_process(ctx,id)) return;
             Ptr ptr = ctx.node().getPtr(0);
             CHECK_ERROR("Invalid Ptr for "+labels[id]+" put");
@@ -543,10 +543,15 @@ namespace Acorn {
                 Ptr ptr = ctx.node().getPtr(0);
                 CHECK_ERROR("Invalid Ptr for "+labels[id]+" push");
                 Col& col = resolve_YAPA_ptr(ptr,YAPA_level);
-                if(YAPA_level>1) {
-                    throw_error("YAPA:"+labels[id]+":push can not push to YAPA levels above 1");
+                Value rv = ctx.node().right().value();
+                if(col.tag!=rv.type()&&!(col.empty()||col.tag==duck_id||col.tag==0||(is_mutable_ptr_alias(id)&&is_mutable_ptr_alias(rv.type())))) {
+                    throw_error("Can not push a ",labels[rv.type()]," to a col storing ",labels[col.tag],"s");
+                    ctx.node().value().set((void*)&ptr);
+                    return;
                 } else {
-                    col.push(ctx.node().right().value().get());
+                    ptr.sidx = col.length();
+                    col.push_default();
+                    assign(ptr,rv.data_ptr(),0,rv.type());
                 }
                 ctx.node().value().set((void*)&ptr);
             });

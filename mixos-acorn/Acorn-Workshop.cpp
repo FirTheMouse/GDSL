@@ -511,6 +511,22 @@ namespace Acorn {
             resolve_string_ticket(ctx.node()) = children_to_string(ctx.node().getContext(0));
         },sizeof(Ptr),string_id);
 
+        add_function("assert",[this](Context& ctx){
+            standard_sub_process(ctx);
+            if(!is_val_truthy(ctx.node().c0().value())) {
+                if(ctx.node().children().length()>1) {
+                    throw_error(ctx.node().getString(1).to_std());
+                } else {
+                    throw_error("Assert failed");
+                }
+            }   
+        },"void assert(any expression, optional string message)\n    throws an error with the message (or assert failed) if the expression is false.");
+
+
+     
+
+
+
         // add_function("CHECK_STACK",[this](Context& ctx){
         //     pthread_t self = pthread_self();
         //     void* stack_addr = pthread_get_stackaddr_np(self); // top of stack (highest address)

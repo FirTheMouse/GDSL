@@ -1,5 +1,6 @@
 #pragma once
 #include "../mixos-acorn/Acorn-Blackfeather.hpp"
+#include <charconv>
 
 #define LOBOTOMIZE_M_STAGE 1
 
@@ -58,6 +59,8 @@ namespace Acorn {
             help_messages[key] = msg;
             return true;
         }
+
+        map<uint32_t,bool> intentional_unary;
 
         //For my sanity
         string resolve_string_ticket(Node n) {
@@ -374,6 +377,7 @@ namespace Acorn {
 
         size_t in_alpha_id = reg_id("IN_ALPHA");
         size_t in_digit_id = reg_id("IN_DIGIT");
+        size_t in_based_int_id = reg_id("IN_BASED_INT");
         size_t end_id = add_token(';',"END"); //Can commonly be changed to be a line return
         size_t quote_id = add_token('"',"QUOTE");
         size_t comment_id = reg_id("COMMENT");
@@ -499,8 +503,24 @@ namespace Acorn {
                     --ctx.index();
                     return;
                 } else if(std::isalpha(c)) {
-                    ctx.state(in_alpha_id);
+                    if(ctx.node().name().to_std()=="0"&&(c=='x'||c=='X'||c=='b'||c=='B')) {
+                        ctx.state(in_based_int_id);
+                    } else {
+                        ctx.state(in_alpha_id);
+                    }
                 }
+                ctx.node().name().push(c);
+            });
+
+            tokenizer_state_functions.put(in_based_int_id,[this](Context& ctx) {
+                char c = ctx.source().at(ctx.index());
+                if(char_is_split.getOrDefault(c,false)) {
+                    ctx.state(0);
+                    at_x -= 1.0f;
+                    --ctx.index();
+                    return;
+                }
+            
                 ctx.node().name().push(c);
             });
 
@@ -859,6 +879,21 @@ namespace Acorn {
             return to_return;
         }
 
+        bool pure_set_binding_powers(uint32_t id, int lbp, int rbp) {
+            MapCol<uint32_t,int>& left_binding_power = interpret_col_as<MapCol<uint32_t,int>>(resolve_to_col(global_left_binding_powers_ptr));
+            MapCol<uint32_t,int>& right_binding_power = interpret_col_as<MapCol<uint32_t,int>>(resolve_to_col(global_right_binding_powers_ptr));
+            left_binding_power[id] = lbp;
+            right_binding_power[id] = rbp;
+
+            //Kludge because I prefer this extra waste of performance over comprimising the ergonomics of the MapCol.
+            list<CCol*> allbpcells = left_binding_power.allCells();
+            allbpcells << right_binding_power.allCells();
+            for(uint32_t i=0;i<allbpcells.length();i++) {
+                allbpcells[i]->tag = int_id;
+            }
+            return true;
+        }
+
         void set_binding_powers(uint32_t id, int lbp, int rbp) {
             MapCol<uint32_t,int>& left_binding_power = interpret_col_as<MapCol<uint32_t,int>>(resolve_to_col(global_left_binding_powers_ptr));
             MapCol<uint32_t,int>& right_binding_power = interpret_col_as<MapCol<uint32_t,int>>(resolve_to_col(global_right_binding_powers_ptr));
@@ -896,6 +931,11 @@ namespace Acorn {
         inline bool is_pure_operator(uint32_t type) {
             return (registered_operator_ids.getOrDefault(type,false)&&!overloaded_operator_ids.getOrDefault(type,false));
         }
+
+        map<uint32_t,bool> accepts_scope_from_opp;
+        inline bool register_accepts_scope_from_opp(uint32_t id) {accepts_scope_from_opp[id] = true; return true;}
+        inline bool does_type_accept_scope(uint32_t id) {return accepts_scope_from_opp.getOrDefault(id,false);}
+        bool lambda_accepts_scope = register_accepts_scope_from_opp(lambda_id);
 
         size_t add_binary_operator(char c, const std::string& f, int lbp, int rbp, int use_id = -1) {
             size_t id = use_id;
@@ -974,7 +1014,7 @@ namespace Acorn {
                 Node right = ctx.result()[ctx.index()+1];
                 if(right.type()==lbrace_id) {
                     if(!ctx.node().children().empty()) {
-                        if(ctx.node().type()==dot_id||ctx.node().children().last().type()==capture_id) { //<- add a registry for this later
+                        if(ctx.node().type()==dot_id||does_type_accept_scope(ctx.node().children().last().type())) { //<- add a registry for this later
                             ctx.node().children().last().children() << ctx.result().take(ctx.index()+1);
                             return;
                         }
@@ -1002,26 +1042,31 @@ namespace Acorn {
             return add_binary_operator(' ',labels[use_id],lbp,rbp,use_id);
         }
 
-        size_t plus_id = add_binary_operator('+',"PLUS", 5, 7);
-        size_t dash_id = add_binary_operator('-',"DASH", 5, 6);
-        size_t star_id = add_binary_operator('*',"STAR", 6, 8);
-        size_t slash_id = add_binary_operator('/',"SLASH", 5, 6);
-        size_t percent_id = add_binary_operator('%',"PERCENT", 5, 6);
-        size_t rangle_id = add_binary_operator('>',"RANGLE", 4, 5);
-        size_t langle_id = add_binary_operator('<',"LANGLE", 4, 5);
-        size_t bang_id = add_binary_operator('!',"BANG", 2, 3);
-        size_t equals_id = add_binary_operator('=', "EQUALS", 1, 1);
-        size_t caret_id = add_binary_operator('^',"CARET", 8, 4);
-        size_t dollar_id = add_binary_operator('$',"DOLLAR", 8, 9);
-        size_t amp_id = add_binary_operator('&',"AMPERSAND", 4, 8);
-        size_t tilde_id = add_binary_operator('~', "TILDE", 4, 8);
-        size_t dot_id = add_binary_operator('.', "DOT", 8, 9);
-        size_t pipe_id = add_binary_operator('|', "PIPE", 9, 8);
-        uint32_t qmark_id = add_binary_operator('?',"QMARK",1,3);
-        uint32_t property_id = add_binary_operator(':',"COLON",3,6);
-        uint32_t hash_id = add_binary_operator('#',"HASH",5,3); //This may also be set in acorn_script right now because I was testing it out
+        size_t plus_id = add_binary_operator('+',"PLUS", 14, 14);
+            bool set_unary_plus_bp = pure_set_binding_powers(to_unary_id(plus_id),18,18);
+        size_t dash_id = add_binary_operator('-',"DASH", 14, 14);
+            bool set_unary_dash_bp = pure_set_binding_powers(to_unary_id(dash_id),18,18);
+        size_t star_id = add_binary_operator('*',"STAR", 16, 16);
+            bool set_unary_star_bp = pure_set_binding_powers(to_unary_id(star_id),18,18);
+        size_t slash_id = add_binary_operator('/',"SLASH", 16, 16);
+        size_t percent_id = add_binary_operator('%',"PERCENT", 16, 16);
+        size_t rangle_id = add_binary_operator('>',"RANGLE", 12, 12);
+        size_t langle_id = add_binary_operator('<',"LANGLE", 12, 12);
+        size_t bang_id = add_binary_operator('!',"BANG", 18, 18);
+        size_t equals_id = add_binary_operator('=', "EQUALS", 2, 1);
+        size_t caret_id = add_binary_operator('^',"CARET", 9, 9);
+        size_t dollar_id = add_binary_operator('$',"DOLLAR", 22, 22);
+        size_t amp_id = add_binary_operator('&',"AMPERSAND", 10, 10);
+            bool set_unary_amp_bp = pure_set_binding_powers(to_unary_id(amp_id),18,18);
+        size_t tilde_id = add_binary_operator('~', "TILDE", 13, 13);
+            bool set_unary_tilde_bp = pure_set_binding_powers(to_unary_id(tilde_id),18,18);
+        size_t dot_id = add_binary_operator('.', "DOT", 22, 22);
+        size_t pipe_id = add_binary_operator('|', "PIPE", 8, 8);
+        uint32_t qmark_id = add_binary_operator('?',"QMARK",4,3);
+        uint32_t property_id = add_binary_operator(':',"COLON",5,3);
+        uint32_t hash_id = add_binary_operator('#',"HASH",28,28);
 
-        uint32_t group_id = add_binary_operator('[',"GROUP",11,12,reg_id("GROUP"));
+        uint32_t group_id = add_binary_operator('[',"GROUP",26,26,reg_id("GROUP"));
         uint32_t tscope_id = reg_id("TSCOPE");
 
         uint32_t  add_binding_token_combo(const std::string& f, int lbp, int rbp, char a, char b, char c = '\0', char d = '\0') {
@@ -1044,7 +1089,7 @@ namespace Acorn {
                 Node right = ctx.result()[ctx.index()+1];
                 if(right.type()==lbrace_id) {
                     if(!ctx.node().children().empty()) {
-                        if(ctx.node().children().last().type()==capture_id) { //<- add a registry for this later
+                        if(does_type_accept_scope(ctx.node().children().last().type())) { 
                             ctx.node().children().last().children() << ctx.result().take(ctx.index()+1);
                             return;
                         }
@@ -1103,32 +1148,38 @@ namespace Acorn {
             return id;
         }
 
-        uint32_t dash_rangle_id = add_binding_token_combo("DASH_RANGLE",8,9,'-','>');
+        uint32_t dash_rangle_id = add_binding_token_combo("DASH_RANGLE",22,22,'-','>');
 
-        uint32_t plus_plus_id = add_binding_token_combo("PLUS_PLUS",2,-1,'+','+');
-        uint32_t dash_dash_id = add_binding_token_combo("DASH_DASH",2,-1,'-','-');
-        uint32_t plus_plus_plus_id = add_binding_token_combo("PLUS_PLUS_PLUS",2,-1,'+','+','+');
-        uint32_t plus_equals_plus_id = add_binding_token_combo("PLUS_EQUALS_PLUS",2,-1,'+','=','+');
-        uint32_t plus_equals_id = add_binding_token_combo("PLUS_EQUALS",2,3,'+','=');
-        uint32_t dash_equals_id = add_binding_token_combo("DASH_EQUALS",2,3,'-','=');
-        uint32_t star_equals_id = add_binding_token_combo("STAR_EQUALS",2,3,'*','=');
-        uint32_t slash_equals_id = add_binding_token_combo("SLASH_EQUALS",2,3,'/','=');
+        uint32_t plus_plus_id = add_binding_unary_token_combo("PLUS_PLUS",22,-1,'+','+');
+        uint32_t dash_dash_id = add_binding_unary_token_combo("DASH_DASH",22,-1,'-','-');
+        uint32_t plus_plus_plus_id = add_binding_unary_token_combo("PLUS_PLUS_PLUS",22,-1,'+','+','+');
+        uint32_t plus_equals_plus_id = add_binding_unary_token_combo("PLUS_EQUALS_PLUS",22,-1,'+','=','+');
+        uint32_t plus_equals_id = add_binding_token_combo("PLUS_EQUALS",2,1,'+','=');
+        uint32_t dash_equals_id = add_binding_token_combo("DASH_EQUALS",2,1,'-','=');
+        uint32_t star_equals_id = add_binding_token_combo("STAR_EQUALS",2,1,'*','=');
+        uint32_t slash_equals_id = add_binding_token_combo("SLASH_EQUALS",2,1,'/','=');
 
-        uint32_t dot_dot_dot_id = add_binding_token_combo("DOT_DOT_DOT",8,9,'.','.','.');
-        uint32_t dot_query_id = add_binding_token_combo("DOT_QUERY",8,9,'.','?');
+        uint32_t dot_dot_dot_id = add_binding_token_combo("DOT_DOT_DOT",22,22,'.','.','.');
+        uint32_t dot_query_id = add_binding_token_combo("DOT_QUERY",22,22,'.','?');
 
-        uint32_t langle_langle_id = add_binding_token_combo("LANGLE_LANGLE",8,9,'<','<');
-        uint32_t rangle_rangle_id = add_binding_token_combo("RANGLE_RANGLE",8,9,'>','>');
+        uint32_t langle_langle_id = add_binding_token_combo("LANGLE_LANGLE",13,13,'<','<');
+        uint32_t rangle_rangle_id = add_binding_token_combo("RANGLE_RANGLE",13,13,'>','>');
 
-        uint32_t equals_equals_id =  add_binding_token_combo("EQUALS_EQUALS",4,5,'=','=');
-        uint32_t equals_equals_equals_id =  add_binding_token_combo("EQUALS_EQUALS_EQUALS",4,5,'=','=','=');
-        uint32_t bang_equals_id =  add_binding_token_combo("BANG_EQUALS",4,5,'!','=');
-        uint32_t langle_equals_id =  add_binding_token_combo("LANGLE_EQUALS",4,5,'<','=');
-        uint32_t rangle_equals_id =  add_binding_token_combo("RANGLE_EQUALS",4,5,'>','=');
-        uint32_t amp_amp_id =  add_binding_token_combo("AMP_AMP",3,3,'&','&');
-        uint32_t pipe_pipe_id =  add_binding_token_combo("PIPE_PIPE",2,2,'|','|');
+        uint32_t equals_equals_id =  add_binding_token_combo("EQUALS_EQUALS",11,11,'=','=');
+        uint32_t equals_equals_equals_id =  add_binding_token_combo("EQUALS_EQUALS_EQUALS",11,11,'=','=','=');
+        uint32_t bang_equals_id =  add_binding_token_combo("BANG_EQUALS",11,11,'!','=');
+        uint32_t langle_equals_id =  add_binding_token_combo("LANGLE_EQUALS",12,12,'<','=');
+        uint32_t rangle_equals_id =  add_binding_token_combo("RANGLE_EQUALS",12,12,'>','=');
+        uint32_t amp_amp_id =  add_binding_token_combo("AMP_AMP",7,7,'&','&');
+        uint32_t pipe_pipe_id =  add_binding_token_combo("PIPE_PIPE",6,6,'|','|');
 
         uint32_t equals_rangle_id =  add_binding_token_combo("EQUALS_RANGLE",1,-1,'=','>');
+
+        uint32_t amp_equals_id =  add_binding_token_combo("AMP_EQUALS",2,1,'&','=');
+        uint32_t pipe_equals_id =  add_binding_token_combo("PIPE_EQUALS",2,1,'|','=');
+        uint32_t caret_equals_id =  add_binding_token_combo("CARET_EQUALS",2,1,'^','=');
+        uint32_t langle_langle_equals_id =  add_binding_token_combo("LANGLE_LANGLE_EQUALS",2,1,'<','<','=');
+        uint32_t rangle_rangle_equals_id =  add_binding_token_combo("RANGLE_RANGLE_EQUALS",2,1,'>','>','=');
 
         uint32_t random_combo_id = add_token_combo("RANDOM",'|','*','^','+');
 
@@ -1160,14 +1211,127 @@ namespace Acorn {
             }
         }
 
-        map<uint32_t,bool> intentional_unary;
         inline bool is_unary_id(uint32_t id) {
             if(intentional_unary.getOrDefault(id,false)) {return true;}
 
             const std::string& label = labels[id];
             const std::string suffix = "_unary";
-            return label.size() >= suffix.size() && 
-                   label.compare(label.size() - suffix.size(), suffix.size(), suffix) == 0;
+            return label.size() >= suffix.size() && label.compare(label.size() - suffix.size(), suffix.size(), suffix) == 0;
+        }
+
+        Node a_stage_bind_left(Context& ctx, Node node, Node left, int depth) {
+            MapCol<uint32_t,int>& left_binding_power = interpret_col_as<MapCol<uint32_t,int>>(resolve_to_col(global_left_binding_powers_ptr));
+            MapCol<uint32_t,int>& right_binding_power = interpret_col_as<MapCol<uint32_t,int>>(resolve_to_col(global_right_binding_powers_ptr));
+
+            int left_bp = left_binding_power.getOrDefault(node.type(), -1);
+            int right_bp = right_binding_power.getOrDefault(node.type(), -1);
+            // uspan->newline("On "+node.name().to_std());
+            // uspan->log("Binding powers, left: ",left_bp," right: ",right_bp);
+            if(depth==0) {
+                // uspan->log("Before (index ",ctx.index(),"):  \n",node_to_string(ctx.root()));
+            }
+
+            if(left_bp == -1 && right_bp == -1) {                
+                // uspan->endline();
+                return deadptr;
+            }
+            
+            if(is_live(left) && left_bp > 0 && !discard_types.has(left.type())) {
+                int left_left_bp = left_binding_power.getOrDefault(left.type(), -1);
+                int left_right_bp = right_binding_power.getOrDefault(left.type(), -1);
+                // uspan->log("To my left: ",node_info(left));
+                // uspan->log("Left's binding powers, left: ",left_left_bp," right: ",left_right_bp);
+
+                bool right_associative = right_bp < left_bp; //lbp > rbp means right assoc
+                bool should_steal = left_bp > (right_associative ? left_right_bp : left_left_bp);
+                if(should_steal) {
+                    // uspan->log("May insert into left because my left binding power is greater than left's ",right_associative?"right binding power":"left binding power");
+                }
+
+                //!intentional_unary.getOrDefault(left.type(),false
+                if(is_unary_id(left.type())&&left.children().empty()) {
+                    should_steal = true;
+                    // uspan->log("May insert into left because it is unary and has no children");
+                }
+                if(!left.children().empty()) {
+                    if(!is_unary_id(left.type())&&left.children().length()==1) {
+                        should_steal = true;
+                        // uspan->log("May insert into left because it has one child");
+                    }
+                    else if(discard_types.has(left.children().last().type())) {
+                        // uspan->log("Going to otter because the last child of left is a discard type");
+                        goto otter;
+                    }
+                }
+
+                Node target = left;
+                if(left_right_bp!=-1 && should_steal && !left.has_qual(lparen_id) && !left.has_qual(rbracket_id) && (node.type()!=lparen_id||left.type()!=group_id)) {
+                    if((is_unary_id(left.type())&&left.children().length()==1)||left.children().length()>1) {
+                        // uspan->log("Swapping because ",is_unary_id(left.type())?"left has one child and is unary":"left has more than one child",": "+node_info(left.children().last()));
+                        target = a_stage_bind_left(ctx,node,left.children().last(),depth+1);
+                        if(!is_live(target)) {goto otter;}
+                        if(target == node) {target = left;}
+                    }
+                    insert_target:
+                    if(depth==0) {
+                        if((is_unary_id(target.type())&&target.children().length()==1)||target.children().length()>1) {
+                            // uspan->log("Swapping because ",is_unary_id(target.type())?"target has one child and is unary":"target has more than one child",": "+node_info(target.children().last()));
+                            node.children() << target.children().pop();
+                        } else {
+                            if(!discard_types.has(node.type())) {
+                                if(node.name().length()==1) {
+                                    node.type(to_unary_id(node.type()));
+                                }
+                            }
+                        }
+                        // uspan->log("Inserting into target ",(right_binding_power.getOrDefault(target.type(), -1)!=-1)?"because it has a right binding power":"because we should swap",": "+node_info(target));
+                        target.children() << ctx.result().take(ctx.index());
+                    } else {
+                        // uspan->endline();
+                    }
+                    return target;
+                } else {
+                    if(left_right_bp!=-1 && !left.has_qual(lparen_id)&&!left.has_qual(rbracket_id)&&(node.type()!=lparen_id||left.type()!=group_id)) {
+                        if((is_unary_id(left.type())&&left.children().length()==1)||left.children().length()>1) {
+                            target = a_stage_bind_left(ctx,node,left.children().last(),depth+1);
+                            if(!is_live(target)) {goto otter;}
+                    
+                            if(target!=node) {
+                                if((is_unary_id(target.type())&&target.children().empty())
+                                    ||(!is_unary_id(target.type())&&target.children().length()==1)) {
+                    
+                                    // uspan->log("Propagating vacant operand target: ",node_info(target));
+                                    goto insert_target;
+                                }
+                            }
+                        }
+                    }
+                    if(depth==0) {
+                        // uspan->log("Taking left ",((left_right_bp==-1)?"because left has no right binding power":(left.has_qual(lparen_id)?"because left was formed by parens":"")),": "+node_info(left));
+                        node.children() << left;
+                        ctx.result().removeAt(ctx.index() - 1);
+                    } else {
+                        // uspan->endline();
+                    }
+                    return node;
+                }
+            } else {
+                otter:
+                if(depth>0) {
+                    // uspan->endline(); 
+                    return deadptr;
+                }
+                if(!discard_types.has(node.type())) {
+                    if(node.name().length()==1) { //Only single char opperators can be made unary like this
+                        node.type(to_unary_id(node.type()));
+                    }
+                }
+                ctx.index()++;
+            }
+            if(depth>0) {
+                // uspan->endline();
+            }
+            return deadptr;
         }
 
         void init_stage_a() {
@@ -1187,68 +1351,18 @@ namespace Acorn {
             registered_operator_ids.put(tscope_id,true); //<- so it can overload and such
 
 
-
             a_handlers.default_function = [this](Context& ctx) {
                 MapCol<uint32_t,int>& left_binding_power = interpret_col_as<MapCol<uint32_t,int>>(resolve_to_col(global_left_binding_powers_ptr));
                 MapCol<uint32_t,int>& right_binding_power = interpret_col_as<MapCol<uint32_t,int>>(resolve_to_col(global_right_binding_powers_ptr));
 
                 int left_bp = left_binding_power.getOrDefault(ctx.node().type(), -1);
                 int right_bp = right_binding_power.getOrDefault(ctx.node().type(), -1);
-                // uspan->newline("On "+ctx.node().name().to_std());
-                // uspan->log("Binding powers, left: ",left_bp," right: ",right_bp);
-                // uspan->log("Before:\n",node_to_string(ctx.root()));
-
-                if(left_bp == -1 && right_bp == -1) {                
-                    // uspan->endline();
+               
+                if(left_bp == -1 && right_bp == -1) {
                     return;
                 }
-                
-                if(is_live(ctx.left()) && left_bp > 0 && !discard_types.has(ctx.left().type())) {
-                    int left_left_bp = left_binding_power.getOrDefault(ctx.left().type(), -1);
-                    int left_right_bp = right_binding_power.getOrDefault(ctx.left().type(), -1);
-                    // uspan->log("To my left: ",node_info(ctx.left()));
-                    // uspan->log("Left's binding powers, left: ",left_left_bp," right: ",left_right_bp);
-    
-                    bool right_associative = right_bp < left_bp; //lbp > rbp means right assoc
-                    bool should_steal = left_bp > (right_associative ? left_right_bp : left_left_bp);
-                    if(should_steal) {
-                        // uspan->log("May insert into left because my left binding power is greater than left's ",right_associative?"right binding power":"left binding power");
-                    }
 
-                    //!intentional_unary.getOrDefault(ctx.left().type(),false
-
-                    if(!ctx.left().children().empty()) {
-                        if(!is_unary_id(ctx.left().type())&&ctx.left().children().length()==1) {
-                            should_steal = true;
-                            // uspan->log("May insert into left because it has one child");
-                        }
-                        else if(discard_types.has(ctx.left().children().last().type())) {
-                            // uspan->log("Going to otter because the last child of left is a discard type");
-                            goto otter;
-                        }
-                    }
-
-                    if(left_right_bp!=-1 && should_steal && !ctx.left().has_qual(lparen_id) && (ctx.node().type()!=lparen_id||ctx.left().type()!=group_id)) {
-                        if((is_unary_id(ctx.left().type())&&ctx.left().children().length()==1)||ctx.left().children().length()>1) {
-                            // uspan->log("Swapping because ",is_unary_id(ctx.left().type())?"left has one child and is unary":"left has more than one child",": "+node_info(ctx.left().children().last()));
-                            ctx.node().children() << ctx.left().children().pop();
-                        }
-                        // uspan->log("Inserting into left ",(left_right_bp!=-1)?"because it has a right binding power":"because we should swap",": "+node_info(ctx.left()));
-                        ctx.left().children() << ctx.result().take(ctx.index());
-                    } else {
-                        // uspan->log("Taking left ",((left_right_bp==-1)?"because left has no right binding power":(ctx.left().has_qual(lparen_id)?"because left was formed by parens":"")),": "+node_info(ctx.left()));
-                        ctx.node().children() << ctx.left();
-                        ctx.result().removeAt(ctx.index() - 1);
-                    }
-                } else {
-                    otter:
-                    if(!discard_types.has(ctx.node().type())) {
-                        if(ctx.node().name().length()==1) { //Only single char opperators can be made unary like this
-                            ctx.node().type(to_unary_id(ctx.node().type()));
-                        }
-                    }
-                    ctx.index()++;
-                }
+                a_stage_bind_left(ctx,ctx.node(),ctx.left(),0);
 
                 if(right_bp != -1 && ctx.index() < ctx.result().length()) {
                     Node next = ctx.result().get(ctx.index());
@@ -1257,27 +1371,33 @@ namespace Acorn {
                     // uspan->log("Right's binding powers, left: ",next_lbp," right: ",right_binding_power.getOrDefault(next.type(), -1));
                     if(next_lbp == -1 && !discard_types.has(next.type())) { //It's an atom so we grab it
                         ctx.node().children() << ctx.result().take(ctx.index());
-                        // uspan->log("Taking right because I have a right binding power and my left does not have a left binding power: "+node_info(ctx.node().children().last()));
+                        // uspan->log("Taking right because I have a right binding power and my right does not have a left binding power: "+node_info(ctx.node().children().last()));
                     } else {
                         // uspan->log("Leaving right because ",(next_lbp==-1)?"it has no left binding power":"it is a discard type");
                     }
                 }
                 ctx.index()--;
 
-                // uspan->log("After:\n"+node_to_string(ctx.root()));
+                // uspan->log("After (index ",ctx.index(),"):\n"+node_to_string(ctx.root()));
                 // uspan->endline();
             };
+
+        
     
             for(int m = 0; m<2; m++) {
                 uint32_t open_id = m==0?rparen_id:rbracket_id;
                 uint32_t close_id = m==0?lparen_id:lbracket_id;
 
                 MapCol<uint32_t,int>& left_binding_power = interpret_col_as<MapCol<uint32_t,int>>(resolve_to_col(global_left_binding_powers_ptr));
-                left_binding_power[close_id] = 10;
+                if(close_id==lparen_id) {
+                    left_binding_power[close_id] = 24;
+                } else if(close_id==lbracket_id) {
+                    left_binding_power[close_id] = 22;
+                }
 
                 a_handlers[open_id] = [this,close_id](Context& ctx) {
                     // uspan->newline("On "+labels[close_id]);
-                    // uspan->log("Paren before:\n",node_to_string(ctx.root()));
+                    // uspan->log("Paren before (index ",ctx.index(),"):\n",node_to_string(ctx.root()));
                     ctx.result().removeAt(ctx.index());
                     Node on_right = deadptr;
                     if(ctx.result().length()>ctx.index()) {
@@ -1396,7 +1516,7 @@ namespace Acorn {
                         ctx.result().push(ctx.node()); //Return the rparen to carry the error
                         print(red("rparen:a_handler unmatched closing paren"));
                     }
-                    // uspan->log("Paren after:\n",node_to_string(ctx.root()));
+                    // uspan->log("Paren after (index ",ctx.index(),"):\n",node_to_string(ctx.root()));
                     // uspan->endline();
                 };
             }
@@ -1409,6 +1529,122 @@ namespace Acorn {
                     ctx.index()--;
                 } 
             };
+
+                // a_handlers.default_function = [this](Context& ctx) {
+            //     MapCol<uint32_t,int>& left_binding_power = interpret_col_as<MapCol<uint32_t,int>>(resolve_to_col(global_left_binding_powers_ptr));
+            //     MapCol<uint32_t,int>& right_binding_power = interpret_col_as<MapCol<uint32_t,int>>(resolve_to_col(global_right_binding_powers_ptr));
+
+            //     int left_bp = left_binding_power.getOrDefault(ctx.node().type(), -1);
+            //     int right_bp = right_binding_power.getOrDefault(ctx.node().type(), -1);
+            //     uspan->newline("On "+ctx.node().name().to_std());
+            //     uspan->log("Binding powers, left: ",left_bp," right: ",right_bp);
+            //     uspan->log("Before (index ",ctx.index(),"):  \n",node_to_string(ctx.root()));
+
+            //     if(left_bp == -1 && right_bp == -1) {                
+            //         uspan->endline();
+            //         return;
+            //     }
+                
+            //     if(is_live(ctx.left()) && left_bp > 0 && !discard_types.has(ctx.left().type())) {
+            //         int left_left_bp = left_binding_power.getOrDefault(ctx.left().type(), -1);
+            //         int left_right_bp = right_binding_power.getOrDefault(ctx.left().type(), -1);
+            //         uspan->log("To my left: ",node_info(ctx.left()));
+            //         uspan->log("Left's binding powers, left: ",left_left_bp," right: ",left_right_bp);
+    
+            //         bool right_associative = right_bp < left_bp; //lbp > rbp means right assoc
+            //         bool should_steal = left_bp > (right_associative ? left_right_bp : left_left_bp);
+            //         if(should_steal) {
+            //             uspan->log("May insert into left because my left binding power is greater than left's ",right_associative?"right binding power":"left binding power");
+            //         }
+
+            //         //!intentional_unary.getOrDefault(ctx.left().type(),false
+
+            //         if(!ctx.left().children().empty()) {
+            //             if(!is_unary_id(ctx.left().type())&&ctx.left().children().length()==1) {
+            //                 should_steal = true;
+            //                 uspan->log("May insert into left because it has one child");
+            //             }
+            //             else if(discard_types.has(ctx.left().children().last().type())) {
+            //                 uspan->log("Going to otter because the last child of left is a discard type");
+            //                 goto otter;
+            //             }
+            //         }
+
+            //         if(left_right_bp!=-1 && should_steal && !ctx.left().has_qual(lparen_id) && (ctx.node().type()!=lparen_id||ctx.left().type()!=group_id)) {
+
+
+            //             //EXPERIMENTAL LOGIC
+            //                 Node target = ctx.left();
+            //                 while(!target.children().empty()) {
+            //                     if(target.children().length()==1&&!is_unary_id(target.type())) {break;}
+            //                     Node candidate = target.children().last();
+            //                     int candidate_lbp = left_binding_power.getOrDefault(candidate.type(), -1);
+            //                     int candidate_rbp = right_binding_power.getOrDefault(candidate.type(), -1);
+                        
+            //                     bool may_descend = candidate_rbp!=-1&&left_bp>(right_associative?candidate_rbp:candidate_lbp)
+            //                         &&!discard_types.has(candidate.type())
+            //                         &&!candidate.has_qual(lparen_id)
+            //                         &&(ctx.node().type() != lparen_id||candidate.type()!=group_id);
+                        
+            //                     if(!may_descend) break;
+                        
+
+            //                     if(candidate.children().empty()) break;  //<- PROVISIONAL
+            //                     if(discard_types.has(candidate.children().last().type())) {
+            //                         break;
+            //                     }
+            //                     uspan->log("Descending into: ",node_info(candidate));
+            //                     target = candidate;
+            //                 }
+            //                 uspan->log("Final insertion target: ",node_info(target));
+                        
+            //                 if((is_unary_id(target.type())&&target.children().length() == 1)||target.children().length() > 1) {
+            //                     uspan->log("Swapping because ",is_unary_id(target.type())?"target has one child and is unary":"target has more than one child",": "+node_info(target.children().last()));
+            //                     ctx.node().children() << target.children().pop();
+            //                 }
+            //                 uspan->log("Inserting into target ",(right_binding_power.getOrDefault(target.type(), -1)!=-1)?"because it has a right binding power":"because we should swap",": "+node_info(target));
+            //                 target.children() << ctx.result().take(ctx.index());
+            //             //END EXPERIMENTAL
+                    
+
+            //             // if((is_unary_id(ctx.left().type())&&ctx.left().children().length()==1)||ctx.left().children().length()>1) {
+            //             //     uspan->log("Swapping because ",is_unary_id(ctx.left().type())?"left has one child and is unary":"left has more than one child",": "+node_info(ctx.left().children().last()));
+            //             //     ctx.node().children() << ctx.left().children().pop();
+            //             // }
+            //             // uspan->log("Inserting into left ",(left_right_bp!=-1)?"because it has a right binding power":"because we should swap",": "+node_info(ctx.left()));
+            //             // ctx.left().children() << ctx.result().take(ctx.index());
+            //         } else {
+            //             uspan->log("Taking left ",((left_right_bp==-1)?"because left has no right binding power":(ctx.left().has_qual(lparen_id)?"because left was formed by parens":"")),": "+node_info(ctx.left()));
+            //             ctx.node().children() << ctx.left();
+            //             ctx.result().removeAt(ctx.index() - 1);
+            //         }
+            //     } else {
+            //         otter:
+            //         if(!discard_types.has(ctx.node().type())) {
+            //             if(ctx.node().name().length()==1) { //Only single char opperators can be made unary like this
+            //                 ctx.node().type(to_unary_id(ctx.node().type()));
+            //             }
+            //         }
+            //         ctx.index()++;
+            //     }
+
+            //     if(right_bp != -1 && ctx.index() < ctx.result().length()) {
+            //         Node next = ctx.result().get(ctx.index());
+            //         int next_lbp = left_binding_power.getOrDefault(next.type(), -1);
+            //         uspan->log("To my right: ",node_info(next));
+            //         uspan->log("Right's binding powers, left: ",next_lbp," right: ",right_binding_power.getOrDefault(next.type(), -1));
+            //         if(next_lbp == -1 && !discard_types.has(next.type())) { //It's an atom so we grab it
+            //             ctx.node().children() << ctx.result().take(ctx.index());
+            //             uspan->log("Taking right because I have a right binding power and my right does not have a left binding power: "+node_info(ctx.node().children().last()));
+            //         } else {
+            //             uspan->log("Leaving right because ",(next_lbp==-1)?"it has no left binding power":"it is a discard type");
+            //         }
+            //     }
+            //     ctx.index()--;
+
+            //     uspan->log("After (index ",ctx.index(),"):\n"+node_to_string(ctx.root()));
+            //     uspan->endline();
+            // };
         }
 
         uint32_t scope_id = reg_id("scope");
@@ -1501,7 +1737,38 @@ namespace Acorn {
             };
         }
 
-    void resolve_node_literal(Context& ctx, void* val, uint32_t tag) {
+        bool decode_integer(const std::string& name, int& result) {
+            int base = 10;
+            const char* begin = name.data();
+            const char* end = begin + name.size();
+            if(name.size() >= 2 && name[0]=='0') {
+                if(name[1]=='x'||name[1]=='X') {
+                    base = 16;
+                    begin += 2;
+                } else if(name[1]=='b'||name[1]=='B') {
+                    base = 2;
+                    begin += 2;
+                }
+            }
+            if(base == 10) {
+                auto [ptr, ec] = std::from_chars(begin,end,result,10);
+                if(ec != std::errc{} || ptr != end) {
+                    throw_error("Invalid integer literal: ",name);
+                    return false;
+                }
+            } else {
+                uint32_t bits = 0;
+                auto [ptr, ec] = std::from_chars(begin,end,bits,base);
+                if(ec != std::errc{} || ptr != end) {
+                    throw_error("Invalid integer literal: ",name);
+                    return false;
+                }
+                memcpy(&result,&bits,sizeof(bits));
+            }
+            return true;
+        }
+
+        void resolve_node_literal(Context& ctx, void* val, uint32_t tag) {
             standard_sub_process(ctx);
             ctx.node().type(literal_id);
             Value value = make_root_value(ctx,tag);
@@ -1535,8 +1802,9 @@ namespace Acorn {
             }; 
     
             t_handlers[int_id] = [this](Context& ctx) {
-                int stoi = std::stoi(ctx.node().name().to_std());
-                resolve_node_literal(ctx,(void*)&stoi,int_id);
+                int i;
+                if(!decode_integer(ctx.node().name().to_std(),i)) return;
+                resolve_node_literal(ctx,(void*)&i,int_id);
             }; 
     
             t_handlers[bool_id] = [this](Context& ctx) {
@@ -1937,10 +2205,10 @@ namespace Acorn {
 
         map<uint32_t,bool> init_signature_transparent_ids(){
             map<uint32_t,bool> to_return;
-            to_return.put(group_id,true); to_return.put(property_id,true); 
+            //to_return.put(group_id,true); to_return.put(tscope_id,true);
+            to_return.put(property_id,true); 
             to_return.put(identifier_id,true); to_return.put(literal_id,true); 
             to_return.put(lambda_id,true); to_return.put(arguments_id,true);
-            to_return.put(tscope_id,true);
             return to_return;
         }
         map<uint32_t,bool> signature_transparent_ids = init_signature_transparent_ids();
@@ -2179,6 +2447,7 @@ namespace Acorn {
 
         uint32_t static_qual = add_qual("static");
         uint32_t capture_id = make_tokenized_keyword("capture");
+        bool capture_accepts_scope = register_accepts_scope_from_opp(capture_id);
         uint32_t new_capture_id = make_tokenized_keyword("new_capture");
 
         void bind_args(Node call, Node decl) {
@@ -2214,7 +2483,7 @@ namespace Acorn {
         void gather_all_values_in_scope(value_col& subvals, Node scope) {
             for(int i=0;i<scope.children().length();i++) {
                 Node c = scope.children()[i];
-                if(c.type()==new_capture_id||c.type()==capture_id||c.type()==lambda_id) continue;
+                if(does_type_accept_scope(c.type())) continue;
                 if(is_live(c.value())) {
                     for(int n=0;n<subvals.length();n++) {
                         if(subvals.get(n)==c.value()) goto skipatom;
@@ -3066,102 +3335,105 @@ namespace Acorn {
             else {p = deadptr;}
             return p;
         };
-        uint32_t amp_dash_id = add_binding_unary_token_combo("AMP_DASH",4,8,'&','-',[this](Context& ctx){
+        uint32_t amp_dash_id = add_binding_unary_token_combo("AMP_DASH",18,18,'&','-',[this](Context& ctx){
             Ptr p = cursor_get(ctx,-1,true); ctx.node().value().set((void*)&p);
         },sizeof(Ptr),ptr_id);
-        uint32_t group_dash_id = add_binding_token_combo("GROUP_DASH",11,12,'[','-',']',[this](Context& ctx){
+        uint32_t group_dash_id = add_binding_unary_token_combo("GROUP_DASH",22,-1,'[','-',']',[this](Context& ctx){
             Ptr p = cursor_get(ctx,-1,false); ctx.node().value().set((void*)&p);
         },sizeof(Ptr),ptr_id);
-        uint32_t amp_plus_id = add_binding_unary_token_combo("AMP_PLUS",4,8,'&','+',[this](Context& ctx){
+        uint32_t amp_plus_id = add_binding_unary_token_combo("AMP_PLUS",18,18,'&','+',[this](Context& ctx){
             Ptr p = cursor_get(ctx,1,true); ctx.node().value().set((void*)&p);
         },sizeof(Ptr),ptr_id);
-        uint32_t group_plus_id = add_binding_token_combo("GROUP_PLUS",11,12,'[','+',']',[this](Context& ctx){
+        uint32_t group_plus_id = add_binding_unary_token_combo("GROUP_PLUS",22,-1,'[','+',']',[this](Context& ctx){
             Ptr p = cursor_get(ctx,1,false); ctx.node().value().set((void*)&p);
         },sizeof(Ptr),ptr_id);
-        uint32_t amp_carat_id = add_binding_unary_token_combo("AMP_CARAT",4,8,'&','^',[this](Context& ctx){
+        uint32_t amp_carat_id = add_binding_unary_token_combo("AMP_CARAT",18,18,'&','^',[this](Context& ctx){
             Ptr p = cursor_get(ctx,CURSOR_FIRST,true); ctx.node().value().set((void*)&p);
         },sizeof(Ptr),ptr_id);
-        uint32_t group_carat_id = add_binding_token_combo("GROUP_CARAT",11,12,'[','^',']',[this](Context& ctx){
+        uint32_t group_carat_id = add_binding_unary_token_combo("GROUP_CARAT",22,-1,'[','^',']',[this](Context& ctx){
             Ptr p = cursor_get(ctx,CURSOR_FIRST,false); ctx.node().value().set((void*)&p);
-        },sizeof(Ptr),ptr_id);
-        uint32_t amp_dollar_id = add_binding_unary_token_combo("AMP_DOLLAR",4,8,'&','$',[this](Context& ctx){
+        },sizeof(Ptr),ptr_id);        
+        uint32_t amp_dollar_id = add_binding_unary_token_combo("AMP_DOLLAR",18,18,'&','$',[this](Context& ctx){
             Ptr p = cursor_get(ctx,CURSOR_LAST,true); ctx.node().value().set((void*)&p);
         },sizeof(Ptr),ptr_id);
-        uint32_t group_dollar_id = add_binding_token_combo("GROUP_DOLLAR",11,12,'[','$',']',[this](Context& ctx){
+        uint32_t group_dollar_id = add_binding_unary_token_combo("GROUP_DOLLAR",22,-1,'[','$',']',[this](Context& ctx){
             Ptr p = cursor_get(ctx,CURSOR_LAST,false); ctx.node().value().set((void*)&p);
-        },sizeof(Ptr),ptr_id);
-        uint32_t amp_dash_dash_id = add_binding_unary_token_combo("AMP_DASH_DASH",4,8,'&','-','-',[this](Context& ctx){
+        },sizeof(Ptr),ptr_id);        
+        uint32_t amp_dash_dash_id = add_binding_unary_token_combo("AMP_DASH_DASH",18,18,'&','-','-',[this](Context& ctx){
             Ptr p = cursor_get(ctx,-2,true); ctx.node().value().set((void*)&p);
         },sizeof(Ptr),ptr_id);
-        uint32_t group_dash_dash_id = add_binding_token_combo("GROUP_DASH_DASH",11,12,'[','-','-',']',[this](Context& ctx){
+        uint32_t group_dash_dash_id = add_binding_unary_token_combo("GROUP_DASH_DASH",22,-1,'[','-','-',']',[this](Context& ctx){
             Ptr p = cursor_get(ctx,-2,false); ctx.node().value().set((void*)&p);
         },sizeof(Ptr),ptr_id);
-        uint32_t amp_plus_plus_id = add_binding_unary_token_combo("AMP_PLUS_PLUS",4,8,'&','+','+',[this](Context& ctx){
+        uint32_t amp_plus_plus_id = add_binding_unary_token_combo("AMP_PLUS_PLUS",18,18,'&','+','+',[this](Context& ctx){
             Ptr p = cursor_get(ctx,2,true); ctx.node().value().set((void*)&p);
         },sizeof(Ptr),ptr_id);
-        uint32_t group_plus_plus_id = add_binding_token_combo("GROUP_PLUS_PLUS",11,12,'[','+','+',']',[this](Context& ctx){
+        uint32_t group_plus_plus_id = add_binding_unary_token_combo("GROUP_PLUS_PLUS",22,-1,'[','+','+',']',[this](Context& ctx){
             Ptr p = cursor_get(ctx,2,false); ctx.node().value().set((void*)&p);
         },sizeof(Ptr),ptr_id);
         
-        uint32_t star_dash_id = add_binding_unary_token_combo("STAR_DASH",4,8,'*','-',[this](Context& ctx){
+        uint32_t star_dash_id = add_binding_unary_token_combo("STAR_DASH",18,18,'*','-',[this](Context& ctx){
             Ptr p = cursor_get(ctx,-1,true); ctx.node().value().data_ptr(p); sync_value(ctx);
         },0,duck_id);
-        uint32_t star_plus_id = add_binding_unary_token_combo("STAR_PLUS",4,8,'*','+',[this](Context& ctx){
+        uint32_t star_plus_id = add_binding_unary_token_combo("STAR_PLUS",18,18,'*','+',[this](Context& ctx){
             Ptr p = cursor_get(ctx,1,true); ctx.node().value().data_ptr(p); sync_value(ctx);
         },0,duck_id);
-        uint32_t star_carat_id = add_binding_unary_token_combo("STAR_CARAT",4,8,'*','^',[this](Context& ctx){
+        uint32_t star_carat_id = add_binding_unary_token_combo("STAR_CARAT",18,18,'*','^',[this](Context& ctx){
             Ptr p = cursor_get(ctx,CURSOR_FIRST,true); ctx.node().value().data_ptr(p); sync_value(ctx);
         },0,duck_id);
-        uint32_t star_dollar_id = add_binding_unary_token_combo("STAR_DOLLAR",4,8,'*','$',[this](Context& ctx){
+        uint32_t star_dollar_id = add_binding_unary_token_combo("STAR_DOLLAR",18,18,'*','$',[this](Context& ctx){
             Ptr p = cursor_get(ctx,CURSOR_LAST,true); ctx.node().value().data_ptr(p); sync_value(ctx);
         },0,duck_id);
-        uint32_t star_dash_dash_id = add_binding_unary_token_combo("STAR_DASH_DASH",4,8,'*','-','-',[this](Context& ctx){
+        uint32_t star_dash_dash_id = add_binding_unary_token_combo("STAR_DASH_DASH",18,18,'*','-','-',[this](Context& ctx){
             Ptr p = cursor_get(ctx,-2,true); ctx.node().value().data_ptr(p); sync_value(ctx);
         },0,duck_id);
-        uint32_t star_plus_plus_id = add_binding_unary_token_combo("STAR_PLUS_PLUS",4,8,'*','+','+',[this](Context& ctx){
+        uint32_t star_plus_plus_id = add_binding_unary_token_combo("STAR_PLUS_PLUS",18,18,'*','+','+',[this](Context& ctx){
             Ptr p = cursor_get(ctx,2,true); ctx.node().value().data_ptr(p); sync_value(ctx);
         },0,duck_id);
         
-        uint32_t query_plus_id = add_binding_unary_token_combo("QUERY_PLUS",4,8,'?','+',[this](Context& ctx){
+        
+        uint32_t query_plus_id = add_binding_unary_token_combo("QUERY_PLUS",18,18,'?','+',[this](Context& ctx){
             Ptr p = cursor_get(ctx,1,true); bool v = is_live(p); ctx.node().value().set((void*)&v);
         },sizeof(bool),bool_id);
-        uint32_t query_dash_id = add_binding_unary_token_combo("QUERY_DASH",4,8,'?','-',[this](Context& ctx){
+        uint32_t query_dash_id = add_binding_unary_token_combo("QUERY_DASH",18,18,'?','-',[this](Context& ctx){
             Ptr p = cursor_get(ctx,-1,true); bool v = is_live(p); ctx.node().value().set((void*)&v);
         },sizeof(bool),bool_id);
-        uint32_t query_dash_dash_id = add_binding_unary_token_combo("QUERY_DASH_DASH",4,8,'?','-','-',[this](Context& ctx){
+        uint32_t query_dash_dash_id = add_binding_unary_token_combo("QUERY_DASH_DASH",18,18,'?','-','-',[this](Context& ctx){
             Ptr p = cursor_get(ctx,-2,true); bool v = is_live(p); ctx.node().value().set((void*)&v);
         },sizeof(bool),bool_id);
-        uint32_t query_plus_plus_id = add_binding_unary_token_combo("QUERY_PLUS_PLUS",4,8,'?','+','+',[this](Context& ctx){
+        uint32_t query_plus_plus_id = add_binding_unary_token_combo("QUERY_PLUS_PLUS",18,18,'?','+','+',[this](Context& ctx){
             Ptr p = cursor_get(ctx,2,true); bool v = is_live(p); ctx.node().value().set((void*)&v);
         },sizeof(bool),bool_id);
-        uint32_t dash_dash_query_id = add_binding_unary_token_combo("DASH_DASH_QUERY",4,8,'-','-','?',[this](Context& ctx){
+        uint32_t dash_dash_query_id = add_binding_unary_token_combo("DASH_DASH_QUERY",18,18,'-','-','?',[this](Context& ctx){
             Ptr p = cursor_get(ctx,-2,true); bool v = is_live(p); ctx.node().value().set((void*)&v);
         },sizeof(bool),bool_id);
-        uint32_t plus_plus_query_id = add_binding_unary_token_combo("PLUS_PLUS_QUERY",4,8,'+','+','?',[this](Context& ctx){
+        uint32_t plus_plus_query_id = add_binding_unary_token_combo("PLUS_PLUS_QUERY",18,18,'+','+','?',[this](Context& ctx){
             Ptr p = cursor_get(ctx,2,true); bool v = is_live(p); ctx.node().value().set((void*)&v);
         },sizeof(bool),bool_id);
-        uint32_t dash_query_id = add_binding_unary_token_combo("DASH_QUERY",4,8,'-','?',[this](Context& ctx){
+        uint32_t dash_query_id = add_binding_unary_token_combo("DASH_QUERY",18,18,'-','?',[this](Context& ctx){
             Ptr p = cursor_get(ctx,-1,true); bool v = is_live(p); ctx.node().value().set((void*)&v);
         },sizeof(bool),bool_id);
-        uint32_t plus_query_id = add_binding_unary_token_combo("PLUS_QUERY",4,8,'+','?',[this](Context& ctx){
+        uint32_t plus_query_id = add_binding_unary_token_combo("PLUS_QUERY",18,18,'+','?',[this](Context& ctx){
             Ptr p = cursor_get(ctx,1,true); bool v = is_live(p); ctx.node().value().set((void*)&v);
         },sizeof(bool),bool_id);
-        uint32_t group_query_plus_id = add_binding_token_combo("GROUP_QUERY_PLUS",11,12,'[','?','+',']',[this](Context& ctx){
+        
+        
+        uint32_t group_query_plus_id = add_binding_unary_token_combo("GROUP_QUERY_PLUS",22,-1,'[','?','+',']',[this](Context& ctx){
             Ptr p = cursor_get(ctx,1,false); bool v = is_live(p); ctx.node().value().set((void*)&v);
-        },sizeof(bool),bool_id);
-        uint32_t group_query_dash_id = add_binding_token_combo("GROUP_QUERY_DASH",11,12,'[','?','-',']',[this](Context& ctx){
+        },sizeof(bool),bool_id);        
+        uint32_t group_query_dash_id = add_binding_unary_token_combo("GROUP_QUERY_DASH",22,-1,'[','?','-',']',[this](Context& ctx){
             Ptr p = cursor_get(ctx,-1,false); bool v = is_live(p); ctx.node().value().set((void*)&v);
-        },sizeof(bool),bool_id);
-        uint32_t group_dash_query_id = add_binding_token_combo("GROUP_DASH_QUERY",11,12,'[','-','?',']',[this](Context& ctx){
+        },sizeof(bool),bool_id);        
+        uint32_t group_dash_query_id = add_binding_unary_token_combo("GROUP_DASH_QUERY",22,-1,'[','-','?',']',[this](Context& ctx){
             Ptr p = cursor_get(ctx,-1,false); bool v = is_live(p); ctx.node().value().set((void*)&v);
-        },sizeof(bool),bool_id);
-        uint32_t group_plus_query_id = add_binding_token_combo("GROUP_PLUS_QUERY",11,12,'[','+','?',']',[this](Context& ctx){
+        },sizeof(bool),bool_id);        
+        uint32_t group_plus_query_id = add_binding_unary_token_combo("GROUP_PLUS_QUERY",22,-1,'[','+','?',']',[this](Context& ctx){
             Ptr p = cursor_get(ctx,1,false); bool v = is_live(p); ctx.node().value().set((void*)&v);
-        },sizeof(bool),bool_id);
-        uint32_t group_query_dash_dash_id = add_binding_token_combo("GROUP_QUERY_DASH_DASH",11,12,'?','-','-','?',[this](Context& ctx){
+        },sizeof(bool),bool_id);        
+        uint32_t group_query_dash_dash_id = add_binding_unary_token_combo("GROUP_QUERY_DASH_DASH",22,-1,'?','-','-','?',[this](Context& ctx){
             Ptr p = cursor_get(ctx,-2,false); bool v = is_live(p); ctx.node().value().set((void*)&v);
-        },sizeof(bool),bool_id);
-        uint32_t group_query_plus_plus_id = add_binding_token_combo("GROUP_QUERY_PLUS_PLUS",11,12,'?','+','+','?',[this](Context& ctx){
+        },sizeof(bool),bool_id);        
+        uint32_t group_query_plus_plus_id = add_binding_unary_token_combo("GROUP_QUERY_PLUS_PLUS",22,-1,'?','+','+','?',[this](Context& ctx){
             Ptr p = cursor_get(ctx,2,false); bool v = is_live(p); ctx.node().value().set((void*)&v);
         },sizeof(bool),bool_id);
 
@@ -3275,6 +3547,73 @@ namespace Acorn {
             } else {
                 ri = *(int*)rv.get();
             }
+            return false;
+        }
+
+        bool bitwise_resolve_subprocess(Context& ctx){
+            if(is_live(ctx.node().value()) && ctx.node().value().type()!=0) {return true;}
+            standard_sub_process(ctx);
+            resolve_overload(ctx);
+            if(!is_live(ctx.node().value())) {
+                ctx.node().value(make_root_value(ctx.node(),int_id,4));
+            }
+            return false;
+        }
+        bool bitwise_subprocess(Context& ctx) {
+            Node node = ctx.node();
+            uint32_t old_type = node.type();
+        
+            process_child(ctx,0);
+            CHECK_ERROR_VAL(true,"compiler::bitwise error while processing left operand");
+            if(node.type()!=old_type) {standard_process(ctx); return true;}
+        
+            Value lv = node.left().value();
+            bool left_int = is_live(lv)&&lv.type()==int_id;
+            int left = left_int ? node.getInt(0) : 0;
+        
+            process_child(ctx,1);
+            CHECK_ERROR_VAL(true,"compiler::bitwise error while processing right operand");
+            if(node.type()!=old_type) {standard_process(ctx); return true;}
+        
+            Value rv = node.right().value();
+            if(!left_int||!is_live(rv)||rv.type()!=int_id) {
+                throw_error("compiler::bitwise operands must be integers");
+                return true;
+            }
+        
+            node.value().set((void*)&left);
+            return false;
+        }
+        bool bitwise_assign_resolve_subprocess(Context& ctx) {
+            if(is_live(ctx.node().value())&&ctx.node().value().type()!=0) return true;
+            standard_sub_process(ctx);
+            if(!resolve_overload(ctx)) {
+                ctx.node().value(ctx.node().left().value());
+            }
+            return false;
+        }
+        bool bitwise_assign_subprocess(Context& ctx) {
+            Node node = ctx.node();
+            uint32_t old_type = node.type();
+        
+            process_child(ctx,0);
+            CHECK_ERROR_VAL(true,"compiler::bitwise assign error while processing left operand");
+            if(node.type()!=old_type) {standard_process(ctx); return true;}
+        
+            Value lv = node.left().value();
+        
+            process_child(ctx,1);
+            CHECK_ERROR_VAL(true,"compiler::bitwise assign error while processing right operand");
+            if(node.type()!=old_type) {standard_process(ctx); return true;}
+        
+            Value rv = node.right().value();
+        
+            if(!is_live(lv)||!is_live(rv)||lv.type()!=int_id||rv.type()!=int_id) {
+                throw_error("compiler::bitwise assign operands must be integers");
+                return true;
+            }
+        
+            node.value(lv);
             return false;
         }
 
@@ -4143,7 +4482,7 @@ namespace Acorn {
                 }
             };
 
-            uint32_t tilde_amp_id = add_binding_unary_token_combo("TILDE_AMP",9,10,'~','&');
+            uint32_t tilde_amp_id = add_binding_unary_token_combo("TILDE_AMP",18,18,'~','&');
             r_handlers[tilde_amp_id] = [this](Context& ctx){
                 if(!is_live(ctx.node().value())) {
                     ctx.node().value(make_root_value(ctx.node(),node_id,sizeof(Ptr)));
@@ -4251,6 +4590,120 @@ namespace Acorn {
                 bool result = is_val_truthy(ctx.node().c1().value());
                 ctx.node().value().set((void*)&result);
             };
+
+
+            r_handlers[amp_id] = [this](Context& ctx){bitwise_resolve_subprocess(ctx);};
+            x_handlers[amp_id] = [this](Context& ctx){
+                if(bitwise_subprocess(ctx)) return;
+                ctx.node().getInt() &= ctx.node().getInt(1);
+            };
+
+            r_handlers[pipe_id] = [this](Context& ctx){bitwise_resolve_subprocess(ctx);};
+            x_handlers[pipe_id] = [this](Context& ctx){
+                if(bitwise_subprocess(ctx)) return;
+                ctx.node().getInt() |= ctx.node().getInt(1);
+            };
+            
+            r_handlers[caret_id] = [this](Context& ctx){bitwise_resolve_subprocess(ctx);};
+            x_handlers[caret_id] = [this](Context& ctx){
+                if(bitwise_subprocess(ctx)) return;
+                ctx.node().getInt() ^= ctx.node().getInt(1);
+            };
+
+            r_handlers[langle_langle_id] = [this](Context& ctx){bitwise_resolve_subprocess(ctx);};
+            x_handlers[langle_langle_id] = [this](Context& ctx){
+                if(bitwise_subprocess(ctx)) return;
+                int shift = ctx.node().getInt(1);
+                if(shift<0||shift>=32) {
+                    throw_error("compiler::bitwise invalid left shift count");
+                    return;
+                }
+                uint32_t result = (uint32_t)ctx.node().getInt() << shift;
+                ctx.node().value().set((void*)&result);
+            };
+            
+            r_handlers[rangle_rangle_id] = [this](Context& ctx){bitwise_resolve_subprocess(ctx);};
+            x_handlers[rangle_rangle_id] = [this](Context& ctx){
+                if(bitwise_subprocess(ctx)) return;
+                int shift = ctx.node().getInt(1);
+                if(shift<0||shift>=32) {
+                    throw_error("compiler::bitwise invalid right shift count");
+                    return;
+                }
+                uint32_t bits = (uint32_t)ctx.node().getInt();
+                uint32_t result = bits >> shift;
+                if(shift>0&&(bits&0x80000000u)) {
+                    result |= 0xffffffffu << (32-shift);
+                }
+                ctx.node().value().set((void*)&result);
+            };
+
+            r_handlers[to_unary_id(tilde_id)] = [this](Context& ctx){bitwise_resolve_subprocess(ctx);};
+            x_handlers[to_unary_id(tilde_id)] = [this](Context& ctx){
+                uint32_t old_type = ctx.node().type();
+                process_child(ctx,0);
+                CHECK_ERROR("compiler::bitwise error processing operand");
+                if(ctx.node().type()!=old_type) {
+                    standard_process(ctx);
+                    return;
+                }
+            
+                Value cv = ctx.node().c0().value();
+                if(!is_live(cv)||cv.type()!=int_id) {
+                    throw_error("compiler::bitwise NOT operand must be int");
+                    return;
+                }
+            
+                int result = ~ctx.node().getInt(0);
+                ctx.node().value().set((void*)&result);
+            };
+
+            r_handlers[amp_equals_id] = [this](Context& ctx){bitwise_assign_resolve_subprocess(ctx);};
+            x_handlers[amp_equals_id] = [this](Context& ctx){
+                if(bitwise_assign_subprocess(ctx)) return;
+                ctx.node().getInt() &= ctx.node().getInt(1);
+            };
+
+            r_handlers[pipe_equals_id] = [this](Context& ctx){bitwise_assign_resolve_subprocess(ctx);};
+            x_handlers[pipe_equals_id] = [this](Context& ctx){
+                if(bitwise_assign_subprocess(ctx)) return;
+                ctx.node().getInt() |= ctx.node().getInt(1);
+            };
+
+            r_handlers[caret_equals_id] = [this](Context& ctx){bitwise_assign_resolve_subprocess(ctx);};
+            x_handlers[caret_equals_id] = [this](Context& ctx){
+                if(bitwise_assign_subprocess(ctx)) return;
+                ctx.node().getInt() ^= ctx.node().getInt(1);
+            };
+
+            r_handlers[langle_langle_equals_id] = [this](Context& ctx){bitwise_assign_resolve_subprocess(ctx);};
+            x_handlers[langle_langle_equals_id] = [this](Context& ctx){
+                if(bitwise_assign_subprocess(ctx)) return;
+                int shift = ctx.node().getInt(1);
+                if(shift<0||shift>=32) {
+                    throw_error("compiler::bitwise invalid left shift count");
+                    return;
+                }
+                uint32_t result = (uint32_t)ctx.node().getInt() << shift;
+                ctx.node().value().set((void*)&result);
+            };
+            
+            r_handlers[rangle_rangle_equals_id] = [this](Context& ctx){bitwise_assign_resolve_subprocess(ctx);};
+            x_handlers[rangle_rangle_equals_id] = [this](Context& ctx){
+                if(bitwise_assign_subprocess(ctx)) return;
+                int shift = ctx.node().getInt(1);
+                if(shift<0||shift>=32) {
+                    throw_error("compiler::bitwise invalid right shift count");
+                    return;
+                }
+                uint32_t bits = (uint32_t)ctx.node().getInt();
+                uint32_t result = bits >> shift;
+                if(shift>0&&(bits&0x80000000u)) {
+                    result |= 0xffffffffu << (32-shift);
+                }
+                ctx.node().value().set((void*)&result);
+            };
+
 
 
             m_handlers.default_function = [this](Context& ctx){
@@ -4446,7 +4899,8 @@ namespace Acorn {
                 std::string name = ctx.node().name().to_std();
                 uint32_t vtype = ctx.node().value().type();
                 if(vtype==int_id) {
-                    int i = std::stoi(name); ctx.node().value().set((void*)&i);
+                    int i; if(!decode_integer(name,i)) {return;}
+                    ctx.node().value().set((void*)&i);
                 } else if(vtype==float_id) {
                     float f = std::stof(name); ctx.node().value().set((void*)&f);
                 } else if(vtype==ptr_id) {
@@ -4506,14 +4960,19 @@ namespace Acorn {
 
 
         void test_compiler() {
-            Node root = tokenize("static int i static = 5; print(i);");
+
+            Node root = tokenize(readFile("GDSL/mixos-acorn/test.gld"));
+            
                 //dump_unit(true);
-            uint32_t verbosity = (VRB_MODE_DEFAULT | VRB_QUAL_NODE_LONG) & ~VRB_QUAL_NODE_MUTE;
-            print(navy("TOKENS:\n"),node_to_string(root,1,0,verbosity));
+            uint32_t verbosity = (VRB_MODE_DEFAULT | VRB_QUAL_NODE_LONG) & ~(VRB_READABLE_CACHE);
+            //print(navy("TOKENS:\n"),node_to_string(root,1,0,verbosity));
             start_logged_stage(a_handlers);
             standard_direct_pass(root);
             end_logged_stage();
+            uspan->print_all();
             print(navy("ASSEMBLED:\n"),node_to_string(root,1,0,verbosity));
+            return;
+            
             for(int i=0;i<root.children().length();i++) {
                 place_node_in_scope(root.children()[i],root);
             }

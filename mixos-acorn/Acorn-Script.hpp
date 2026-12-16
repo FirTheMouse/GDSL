@@ -3,10 +3,19 @@
 #include "../mixos-acorn/Acorn-Compiler.hpp"
 #include "../ext/g_lib/core/thread.hpp"
 
+#ifndef __WIN32
+    #include <sys/mman.h>
+    #include <cerrno>
+    #include <cstring>
 
-
+    #ifdef __APPLE__
+        #include <pthread.h>
+        #include <libkern/OSCacheControl.h>
+    #endif
+#endif
 
 namespace Acorn {
+
     struct Acorn_Script : public virtual Compiler_Unit {
         Acorn_Script(uint16_t _uid) : Unit(_uid) {init();}
         Acorn_Script() {init();}
@@ -82,6 +91,7 @@ namespace Acorn {
                 uint32_t type = ctx.node().getInt(1);
                 if(type!=0) {
                     uint32_t typesize = size_of(type);
+                    if(type==node_id||type==value_id||type==context_id) {typesize=sizeof(Ptr);}
                     CHECK_ERROR("No size found for type in from_string");
                     sync_col(ctx.node().value().data_ptr(),type,typesize);
                     if(type==string_id) {
@@ -945,6 +955,14 @@ namespace Acorn {
             }
             ctx.node().value().set((void*)&p);
         },sizeof(Ptr),ptr_id);
+        uint32_t error_fatality_id = add_function("error_fatality",[this](Context& ctx){
+            standard_sub_process(ctx);
+            if(ctx.node().children().length()>0) {
+                ERROR_FATAL.store(is_val_truthy(ctx.node().c0().value()));
+            }
+            bool fatal = ERROR_FATAL.load(std::memory_order_relaxed);
+            ctx.node().value().set((void*)&fatal);
+        },1,bool_id,"bool error_fatality(optional bool enable_or_disable)\n   returns the current error fatality state or sets it if provided with a bool");
 
 
         uint32_t gather_pools_id = add_function("gather_pools",[this](Context& ctx){
@@ -1035,6 +1053,184 @@ namespace Acorn {
             if(ec) print(red("rename failed for "+path+": "+ec.message()));
         });
 
+
+        bool build_native_frame(value_col subvals,std::vector<void*>& frame) {
+            frame.assign(subvals.length(), nullptr);
+            for(uint32_t i = 0; i < subvals.length(); i++) {
+                Value v = subvals.get(i);
+                if(!is_live(v)) continue;
+        
+                Col& vcol = resolve_to_col(v);
+        
+                if(!vcol.live || v.gen != vcol.gen) {
+                    throw_error("Native: stale Value at slot ", i);
+                    return false;
+                }
+        
+                Ptr p = v.data_ptr();
+        
+                if(!is_live(p)) continue;
+        
+                Col& col = resolve_to_col(p);
+        
+                if(!col.live || p.gen != col.gen) {
+                    throw_error("Native: stale dataptr at slot ", i);
+                    return false;
+                }
+        
+                if(!col.storage) continue;
+        
+                if(col.heterogenous) {
+                    if(p.sidx >= col.size) continue;
+                } else {
+                    if(p.sidx >= col.length()) continue;
+                }
+        
+                frame[i] = resolve_ptr(p);
+            }
+        
+            return true;
+        }
+        bool jit_run(const void* code, size_t size, int& result, void** frame = nullptr) {
+            if(!code || size==0) {
+                throw_error("jit: empty instruction buffer");
+                return false;
+            }
+        
+        #if defined(__APPLE__) && (defined(__aarch64__) || defined(__arm64__))
+        
+            void* buf = mmap(
+                nullptr, size,
+                PROT_READ | PROT_WRITE | PROT_EXEC,
+                MAP_PRIVATE | MAP_ANONYMOUS | MAP_JIT,
+                -1, 0
+            );
+        
+        #else
+        
+            void* buf = mmap(
+                nullptr, size,
+                PROT_READ | PROT_WRITE,
+                MAP_PRIVATE | MAP_ANONYMOUS,
+                -1, 0
+            );
+        
+        #endif
+        
+            if(buf==MAP_FAILED) {
+                throw_error("jit: mmap failed: ",strerror(errno));
+                return false;
+            }
+        
+        #if defined(__APPLE__) && (defined(__aarch64__) || defined(__arm64__))
+        
+            pthread_jit_write_protect_np(0);
+            memcpy(buf,code,size);
+            pthread_jit_write_protect_np(1);
+        
+            sys_icache_invalidate(buf,size);
+        
+        #else
+        
+            memcpy(buf,code,size);
+        
+            __builtin___clear_cache(
+                (char*)buf,
+                (char*)buf + size
+            );
+        
+            if(mprotect(buf,size,PROT_READ | PROT_EXEC)!=0) {
+                int error = errno;
+                munmap(buf,size);
+                throw_error("jit: mprotect failed: ",strerror(error));
+                return false;
+            }
+        
+        #endif
+            if(frame) {
+                using JitFunc = int (*)(void**);
+                JitFunc func = (JitFunc)buf;
+                result = func(frame);
+            } else {
+                using JitFunc = int (*)();
+                JitFunc func = (JitFunc)buf;
+                result = func();
+            }
+            if(munmap(buf,size)!=0) {
+                throw_error("jit: munmap failed: ",strerror(errno));
+                return false;
+            }
+        
+            return true;
+        }
+        uint32_t jitthis_id = add_function("jitthis",[this](Context& ctx) {
+            standard_sub_process(ctx);
+            CHECK_ERROR("jit: error processing arguments");
+            Value v = ctx.node().c0().value();
+            if(!is_live(v)||!is_ptr_alias(v.type())||!is_live(v.data_ptr())) {
+                throw_error("jit: expected a column reference");
+                return;
+            }
+            Ptr ptr = ctx.node().getPtr(0);
+            if(!is_live(ptr)) {
+                throw_error("jit: dead instruction column");
+                return;
+            }
+            Col& col = resolve_to_col(ptr);
+            CHECK_ERROR("jit: invalid instruction column");
+            if(col.tag!=int_id||col.element_size!=4) {
+                throw_error("jit: expected an integer column");
+                return;
+            }
+            int result = 0;
+            if(ctx.node().children().length()>1) {
+                Value fv = ctx.node().c1().value();
+                if(!is_live(fv)||!is_ptr_alias(fv.type())||!is_live(fv.data_ptr())) {
+                    throw_error("jit: expected a frame column reference");
+                    return;
+                }
+                Ptr fp = ctx.node().getPtr(1);
+                if(!is_live(fp)) {
+                    throw_error("jit: dead frame column");
+                    return;
+                }
+                Col& fcol = resolve_to_col(fp);
+                CHECK_ERROR("jit: invalid frame column");
+                if(fcol.tag!=value_id||fcol.element_size!=sizeof(Ptr)) {
+                    throw_error("jit: expected a Value column");
+                    return;
+                }
+                std::vector<void*> frame;
+                if(!build_native_frame((value_col&)fp,frame)) {
+                    return;
+                }
+                CHECK_ERROR("jit: failed to build frame");
+                if(!jit_run(col.storage,col.size,result,frame.data())) {
+                    return;
+                }
+            } else {
+                if(!jit_run(col.storage,col.size,result)) {
+                    return;
+                }
+            }
+            ctx.node().value().set((void*)&result);
+        },4,int_id);
+        uint32_t native_arch_id = add_function("native_arch",[this](Context& ctx) {
+            string s = resolve_string_ticket(ctx.node());
+            #if defined(__aarch64__) || defined(__arm64__)
+                    s = "arm64";
+            #elif defined(__x86_64__)
+                    s = "x86_64";
+            #elif defined(__riscv) && __riscv_xlen == 64
+                    s = "riscv64";
+            #else
+                    s = "unknown";
+            #endif
+        },sizeof(Ptr),string_id);
+
+        uint32_t native_id = make_tokenized_keyword("native");
+        bool native_accepts_scope = register_accepts_scope_from_opp(native_id);
+        
 
         std::string encode_capture(const std::string& s) {
             std::string out;
@@ -1341,7 +1537,7 @@ namespace Acorn {
                 p.sidx = val;
             });
 
-            uint32_t ptr_setsidx_id = add_binding_token_combo("PTR_SETSIDX_OP",8,2,'|','S','=');
+            uint32_t ptr_setsidx_id = add_binding_token_combo("PTR_SETSIDX_OP",13,12,'|','S','=');
             r_handlers[ptr_setsidx_id] = [this](Context& ctx){standard_sub_process(ctx);};
             overload_type(ptr_id, "|S=int", "PTR_SETSIDX", make_global_value(ptr_id, sizeof(Ptr)), [this](Context& ctx){
                 standard_sub_process(ctx);
@@ -1533,12 +1729,30 @@ namespace Acorn {
 
             add_function("set_binding_powers",[this](Context& ctx){
                 standard_sub_process(ctx);
-                uint32_t type = *(int*)ctx.node().children()[0].value().get();
-                int lbp = *(int*)ctx.node().children()[1].value().get();
-                int rbp = *(int*)ctx.node().children()[2].value().get();
+                uint32_t type = ctx.node().getInt(0);
+                int lbp = ctx.node().getInt(1);
+                int rbp = ctx.node().getInt(2);
                 set_binding_powers(type,lbp,rbp);
-                print("Set the binding powers for ",labels[type]," to ",lbp," ",rbp);
+                //print("Set the binding powers for ",labels[type]," to ",lbp," ",rbp);
             });
+            add_function("set_type_intentional_unary",[this](Context& ctx){
+                standard_sub_process(ctx);
+                uint32_t type = ctx.node().getInt(0);
+                intentional_unary[type] = ctx.node().getBool(1);
+            });
+            add_function("is_type_unary",[this](Context& ctx){
+                standard_sub_process(ctx);
+                uint32_t type = ctx.node().getInt(0);
+                bool b = is_unary_id(type);
+                ctx.node().value().set((void*)&b);
+            },1,bool_id);
+            add_function("is_type_discard",[this](Context& ctx){
+                standard_sub_process(ctx);
+                uint32_t type = ctx.node().getInt(0);
+                bool b = discard_types.has(type);
+                ctx.node().value().set((void*)&b);
+            },1,bool_id);
+
 
             //Revist this idea later once we have proper closures
             add_function("add_function",[this](Context& ctx){
@@ -2061,10 +2275,9 @@ namespace Acorn {
                 ctx.node().value().set((void*)&type);
             };
 
-            int l_lbp = 5; int l_rbp = 3;
-            set_binding_powers(hash_id,l_lbp,l_rbp);
+            int l_lbp = 18; int l_rbp = 18;
             //Double check what the precedence for these should be later
-            uint32_t label_type_combo = add_binding_token_combo("LABEL_TYPE",l_lbp,l_rbp,'L','#');
+            uint32_t label_type_combo = add_binding_unary_token_combo("LABEL_TYPE",l_lbp,l_rbp,'L','#');
             r_handlers[label_type_combo] = [this](Context& ctx){
                 standard_sub_process(ctx); 
                 ctx.node().value(make_value(ctx.root(),string_id,sizeof(Ptr)));  
@@ -2078,7 +2291,7 @@ namespace Acorn {
                 output = labels[type];
             };
 
-            uint32_t node_type_combo = add_binding_token_combo("NODE_TYPE",l_lbp,l_rbp,'N','#');
+            uint32_t node_type_combo = add_binding_unary_token_combo("NODE_TYPE",l_lbp,l_rbp,'N','#');
             r_handlers[node_type_combo] = [this](Context& ctx){
                 standard_sub_process(ctx);
                 ctx.node().value(make_value(ctx.root(),int_id));
@@ -2090,7 +2303,7 @@ namespace Acorn {
                 uint32_t type = c.type();
                 ctx.node().value().set((void*)&type);
             };
-            uint32_t label_node_type_combo = add_binding_token_combo("LABEL_NODE_TYPE",l_lbp,l_rbp,'S','N','#');
+            uint32_t label_node_type_combo = add_binding_unary_token_combo("LABEL_NODE_TYPE",l_lbp,l_rbp,'S','N','#');
             r_handlers[label_node_type_combo] = [this](Context& ctx){
                 standard_sub_process(ctx); 
                 ctx.node().value(make_value(ctx.root(),string_id,sizeof(Ptr)));  
@@ -2102,7 +2315,7 @@ namespace Acorn {
                 uint32_t type = c.type();
                 output = labels[type];
             };
-            uint32_t value_type_combo = add_binding_token_combo("VALUE_TYPE",l_lbp,l_rbp,'V','#');
+            uint32_t value_type_combo = add_binding_unary_token_combo("VALUE_TYPE",l_lbp,l_rbp,'V','#');
             r_handlers[value_type_combo] = [this](Context& ctx){                 
                 standard_sub_process(ctx);
                 ctx.node().value(make_value(ctx.root(),int_id));
@@ -2116,7 +2329,7 @@ namespace Acorn {
                 }
                 ctx.node().value().set((void*)&type);
             };
-            uint32_t label_value_type_combo = add_binding_token_combo("LABEL_VALUE_TYPE",l_lbp,l_rbp,'S','V','#');
+            uint32_t label_value_type_combo = add_binding_unary_token_combo("LABEL_VALUE_TYPE",l_lbp,l_rbp,'S','V','#');
             r_handlers[label_value_type_combo] = [this](Context& ctx){
                 standard_sub_process(ctx); 
                 ctx.node().value(make_value(ctx.root(),string_id,sizeof(Ptr)));  
@@ -2132,7 +2345,7 @@ namespace Acorn {
                 output = labels[type];
             };
 
-            uint32_t info_value_combo = add_binding_token_combo("INFO_VALUE",l_lbp,l_rbp,'I','V','#');
+            uint32_t info_value_combo = add_binding_unary_token_combo("INFO_VALUE",l_lbp,l_rbp,'I','V','#');
             r_handlers[info_value_combo] = [this](Context& ctx){
                 standard_sub_process(ctx); 
                 ctx.node().value(make_value(ctx.root(),string_id,sizeof(Ptr)));  
@@ -2348,7 +2561,6 @@ namespace Acorn {
                     start_stage(old_stage);
                 });
             };
-
 
             s_handlers[if_id] = [this](Context& ctx){
                 if(ctx.index()+1>=ctx.result().length()) return;
@@ -2605,6 +2817,55 @@ namespace Acorn {
                 }
             };
 
+            t_handlers[native_id] = [this](Context& ctx){
+                ctx.node().value(make_root_value(ctx.node(),object_id,sizeof(Ptr)));
+                if(ctx.node().scopes().empty()) { 
+                    standard_sub_process(ctx);
+                } else {
+                    for(int i=0;i<ctx.node().children().length();i++) {
+                        place_node_in_scope(ctx.node().children()[i],ctx.node().scopes()[0]);
+                    }
+                }
+            };
+            x_handlers[native_id] = [this](Context& ctx){
+                if(ctx.node().scopes().empty()) {
+                    throw_error("Native requires a scope");
+                    return;
+                }
+                Ptr obj = resolve_ticket(ctx.node(),sizeof(Ptr),object_id);
+                Node scope = ctx.node().scope();    
+                if(!is_live(scope.value())){
+                    scope.value(make_value(ctx.node().value())); 
+                    scope.value().loc(0);
+                }
+                value_col subvals = scope.value().sub_values();
+                if(subvals.empty()) {gather_all_values_in_scope(subvals,scope);}
+
+                if(resolve_to_col(obj).empty()) {
+                    Ptr codeptr = get_ticket(obj,sizeof(Ptr),collection_id);
+                        Ptr codecolptr = get_ticket(obj,4,int_id);
+                        resolve_to_col(codeptr).push((void*)&codecolptr);
+                    resolve_to_col(obj).put("Code",(void*)&codeptr);
+    
+                    Ptr frameptr = get_ticket(obj,sizeof(Ptr),collection_id);
+                        Ptr framesubptr = scope.value().sub_values_ptr();
+                        framesubptr.make_weak();
+                        resolve_to_col(frameptr).push((void*)&framesubptr);
+                    resolve_to_col(obj).put("Frame",(void*)&frameptr);
+                }
+    
+                Ptr old_out = ctx.out_ptr();
+                ctx.out(obj.make_weak());
+                    
+                Stage* old_stage = active_stage;
+                start_logged_stage(i_handlers);
+                standard_travel_pass(scope,ctx);
+                end_logged_stage();
+    
+                active_stage = old_stage;
+                ctx.out(old_out);
+    
+            };
            
 
             add_function("compute_percent",[this](Context& ctx){

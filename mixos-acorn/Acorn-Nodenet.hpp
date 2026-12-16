@@ -445,7 +445,7 @@ namespace Acorn {
         inline void     left(Ptr p)          {DEBUG_ONLY(if(safety_check("context:left:set")){return;}) resolve_to_col(*this).qset(context_left_offset,(void*)&p,sizeof(Ptr));}
     
         inline Ptr&     out_ptr()            {DEBUG_ONLY(if(safety_check("context:out:ptr")){return dead_ref;}) return *(Ptr*)resolve_to_col(*this).qget(context_out_offset);}
-        inline Node     out()                {return Node(out_ptr());}
+        inline Ptr      out()                {return out_ptr();}
         inline void     out(Ptr p)           {DEBUG_ONLY(if(safety_check("context:out:set")){return;}) resolve_to_col(*this).qset(context_out_offset,(void*)&p,sizeof(Ptr));}
     
         inline Ptr&     root_ptr()           {DEBUG_ONLY(if(safety_check("context:root:ptr")){return dead_ref;}) return *(Ptr*)resolve_to_col(*this).qget(context_root_offset);}
@@ -846,7 +846,7 @@ namespace Acorn {
             context_node_offset = ctemp.add_prop(node_id,sizeof(Ptr),"node");
             context_qual_offset = ctemp.add_prop(node_id,sizeof(Ptr),"qual");
             context_left_offset = ctemp.add_prop(node_id,sizeof(Ptr),"left");
-            context_out_offset = ctemp.add_prop(node_id,sizeof(Ptr),"out");
+            context_out_offset = ctemp.add_prop(ptr_id,sizeof(Ptr),"out");
             context_root_offset = ctemp.add_prop(node_id,sizeof(Ptr),"root");
             context_result_offset = ctemp.add_prop(ptr_id,sizeof(Ptr),"result",node_id,sizeof(Ptr));
             context_value_offset = ctemp.add_prop(value_id,sizeof(Ptr),"value");
@@ -1163,6 +1163,10 @@ namespace Acorn {
             ctx.make_weak(); newctx.parent(ctx);
             Ptr weaksrc = ctx.source_ptr(); weaksrc.make_weak();
             newctx.source_ptr() = weaksrc;
+            if(is_live(ctx.out())) {
+                Ptr weaksrc = ctx.out(); weaksrc.make_weak();
+                newctx.out(weaksrc);
+            }
             if(is_live(result)) { result.make_weak(); newctx.result(result); }
             return newctx;
         }
@@ -1897,13 +1901,18 @@ namespace Acorn {
                     }
                     writeFile(dir+"msg.txt", ERROR_MSG);
                     writeFile(dir+"enriched.txt", new_error_msg);
+                    writeFile(dir+"naked.txt", strip_ansi(new_error_msg));
                 }
             }
             UERRORS << ERROR_MSG;
             ERROR_MSG = "";
 
-            // print(red("!--ABORTING--!"));
-            // print(*(int*)nullptr);
+            if(ERROR_FATAL.load(std::memory_order_relaxed)) {
+                std::cout.flush();
+                std::cerr.flush();
+                std::_Exit(EXIT_FAILURE);
+            }
+
         }
         void end_pass(Context& ctx) {
             endline();
@@ -2326,6 +2335,9 @@ namespace Acorn {
             if(is_live(sub)) {
                 Ptr weaksrc = sub.source_ptr();
                 ctx.source_ptr() = weaksrc.make_weak();
+
+                Ptr weakout = sub.out_ptr();
+                ctx.out_ptr() = weakout.make_weak();
             }
             ctx.pass(travel_pass_id);
             ctx.root(root.make_weak());
